@@ -1,0 +1,612 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "lapsampler",
+  "scopeName": "source.lapsampler",
+  "fileTypes": [
+    "lapsampler"
+  ],
+  "comment": "A .lapsampler sampler definition. Built from laplace-sample/src/lapsampler/grammar.pest; see docs/editor/phase-0-report.md section 0.2.2. `library { import pkg }` is the same syntax as in .laplace, so it is included from source.laplace. Everything else is local. Extensions (experimental): `init { optimize(...); metric = word; }`, top-level `hessian = word;`, and `population { ...; shared_archive { ... } }` are scoped blocks, so their setting names and value words do not leak into kernel lines. JAX steps 5 and 9: `target { data { batch(n) { } } parameters { } log_density|log_prior|log_likelihood = ...; }` is a scoped block too; `sgld` and `sghmc` are built-in kernel names.",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#sampler-header"
+    },
+    {
+      "include": "source.laplace#library-block"
+    },
+    {
+      "include": "#target-block"
+    },
+    {
+      "include": "#init-block"
+    },
+    {
+      "include": "#population-block"
+    },
+    {
+      "include": "#section-keywords"
+    },
+    {
+      "include": "#hessian-setting"
+    },
+    {
+      "include": "#settings"
+    },
+    {
+      "include": "#block-ref"
+    },
+    {
+      "include": "#line-keywords"
+    },
+    {
+      "include": "#combinators"
+    },
+    {
+      "include": "#builtin-kernels"
+    },
+    {
+      "include": "#namespaced-kernel"
+    },
+    {
+      "include": "#path-kernel"
+    },
+    {
+      "include": "#arguments"
+    },
+    {
+      "include": "#booleans"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "source.laplace#function-call"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.lapsampler",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.lapsampler",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "sampler-header": {
+      "match": "\\b(sampler)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.control.block.sampler.lapsampler"
+        },
+        "2": {
+          "name": "entity.name.type.sampler.lapsampler"
+        }
+      }
+    },
+    "section-keywords": {
+      "name": "keyword.control.block.lapsampler",
+      "match": "\\b(kernel|warmup|draws)\\b(?=\\s*\\{)"
+    },
+    "settings": {
+      "comment": "warmup { iterations = N; }  draws { iterations = N; thin = N; }",
+      "match": "\\b(iterations|thin)\\s*(=)(?!=)",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.setting.lapsampler"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.lapsampler"
+        }
+      }
+    },
+    "block-ref": {
+      "comment": "block(beta, sigma): the parameters a kernel line updates.",
+      "begin": "\\b(block)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.parens.begin.lapsampler"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "variable.parameter.block.lapsampler",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "line-keywords": {
+      "patterns": [
+        {
+          "comment": "`as <label>` names a block.",
+          "match": "\\b(as)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.as.lapsampler"
+            },
+            "2": {
+              "name": "entity.name.label.lapsampler"
+            }
+          }
+        },
+        {
+          "comment": "`rest : k` takes whatever the lines above left.",
+          "match": "\\b(rest)\\b(?=\\s*:)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.rest.lapsampler"
+            }
+          }
+        }
+      ]
+    },
+    "combinators": {
+      "name": "keyword.other.combinator.lapsampler",
+      "match": "\\b(seq|mix|repeat|adapt|on)\\b(?=\\s*\\()"
+    },
+    "builtin-kernels": {
+      "name": "support.function.builtin.kernel.lapsampler",
+      "match": "\\b(nuts|rwm|mala|hmc|sgld|sghmc)\\b(?=\\s*\\()"
+    },
+    "namespaced-kernel": {
+      "comment": "pkg::kernel, with or without (settings).",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(::)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "entity.name.namespace.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.accessor.double-colon.lapsampler"
+        },
+        "3": {
+          "name": "support.function.kernel.lapsampler"
+        }
+      }
+    },
+    "path-kernel": {
+      "comment": "A local .lapkernel, unquoted: ./, ../ or / up to ( ) , ; or whitespace. Comments are matched first, so // and /* never start a path.",
+      "name": "string.unquoted.path.lapsampler",
+      "match": "(?<![A-Za-z0-9_])(?:\\.\\.?/|/)[^()\\s,;]+"
+    },
+    "arguments": {
+      "comment": "name = value inside a kernel or combinator call.",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(=)(?!=)",
+      "captures": {
+        "1": {
+          "name": "variable.parameter.lapsampler"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.lapsampler"
+        }
+      }
+    },
+    "booleans": {
+      "name": "constant.language.boolean.lapsampler",
+      "match": "\\b(true|false)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.lapsampler",
+      "match": "(?<![A-Za-z0-9_.])-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.key-value.lapsampler",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.separator.comma.lapsampler",
+          "match": ","
+        },
+        {
+          "name": "punctuation.terminator.statement.lapsampler",
+          "match": ";"
+        }
+      ]
+    },
+    "init-block": {
+      "comment": "init { optimize(starts = 4, on_failure = restart); metric = hessian; } (extensions B1).",
+      "name": "meta.block.init.lapsampler",
+      "begin": "\\b(init)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#optimize"
+        },
+        {
+          "include": "#word-settings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "population-block": {
+      "comment": "population { size = 32; adapt = shared; init_jitter = 1; shared_archive { ... } } (extensions C2).",
+      "name": "meta.block.population.lapsampler",
+      "begin": "\\b(population)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#shared-archive-block"
+        },
+        {
+          "include": "#word-settings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "shared-archive-block": {
+      "comment": "shared_archive { initial = 100; thin = 10; max = 1000; } inside population { } (extensions C2).",
+      "name": "meta.block.shared-archive.lapsampler",
+      "begin": "\\b(shared_archive)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#word-settings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "optimize": {
+      "comment": "optimize(method = lbfgs, starts = 4, iterations = 2000, on_failure = restart) inside init { } (extensions B1).",
+      "begin": "\\b(optimize)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.optimize.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.parens.begin.lapsampler"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(=)(?!=)\\s*(?:([A-Za-z_][A-Za-z0-9_]*)\\b)?",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.lapsampler"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.lapsampler"
+            },
+            "3": {
+              "name": "constant.language.setting-value.lapsampler"
+            }
+          }
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "word-settings": {
+      "comment": "name = word; or name = number; in init { }, population { } and shared_archive { }. A word value (shared, per_member, hessian, hessian_adapt) is a constant; a number is left to #numbers.",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(=)(?!=)\\s*(?:([A-Za-z_][A-Za-z0-9_-]*)\\b)?",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.setting.lapsampler"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.lapsampler"
+        },
+        "3": {
+          "name": "constant.language.setting-value.lapsampler"
+        }
+      }
+    },
+    "hessian-setting": {
+      "comment": "Top-level hessian = finite-diff | autodiff; (extensions B1). The word may contain a hyphen.",
+      "match": "\\b(hessian)\\s*(=)(?!=)\\s*([A-Za-z][A-Za-z0-9_-]*)",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.setting.lapsampler"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.lapsampler"
+        },
+        "3": {
+          "name": "constant.language.setting-value.lapsampler"
+        }
+      }
+    },
+    "target-block": {
+      "comment": "target { data { } parameters { } log_density = source::f(args); } (JAX step 5), or log_prior and log_likelihood for a target with batch(n) { } data (step 9). Scoped, so `data` and `parameters` are section names only here.",
+      "name": "meta.block.target.lapsampler",
+      "begin": "\\b(target)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#target-data"
+        },
+        {
+          "include": "#target-parameters"
+        },
+        {
+          "include": "#target-density"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "target-data": {
+      "comment": "The target's data { }: Stan-style declarations, and at most one batch(n) { } group.",
+      "name": "meta.block.target-data.lapsampler",
+      "begin": "\\b(data)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#batch-group"
+        },
+        {
+          "include": "#declarations"
+        }
+      ]
+    },
+    "batch-group": {
+      "comment": "batch(n) { ... } inside the target's data { } (JAX step 9): data split into observations, n the batch size.",
+      "name": "meta.block.batch.lapsampler",
+      "begin": "\\b(batch)\\s*(\\()\\s*([0-9]+)?\\s*(\\))\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.parens.begin.lapsampler"
+        },
+        "3": {
+          "name": "constant.numeric.lapsampler"
+        },
+        "4": {
+          "name": "punctuation.section.parens.end.lapsampler"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#declarations"
+        }
+      ]
+    },
+    "target-parameters": {
+      "comment": "The target's parameters { }: constrained parameters, Stan-style.",
+      "name": "meta.block.target-parameters.lapsampler",
+      "begin": "\\b(parameters)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.block.lapsampler"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.lapsampler"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.lapsampler"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#declarations"
+        }
+      ]
+    },
+    "declarations": {
+      "comment": "Stan-style declarations in a target: types, <lower=, upper=> bounds and array capacities; names are left plain.",
+      "patterns": [
+        {
+          "name": "storage.type.lapsampler",
+          "match": "\\b(int|real|vector|matrix|array)\\b"
+        },
+        {
+          "match": "\\b(lower|upper)\\s*(=)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.bound.lapsampler"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.lapsampler"
+            }
+          }
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "target-density": {
+      "comment": "log_density | log_prior | log_likelihood = ./file.lapkernel::f(args) or pkg::f(args): which function is the density, and what it is given.",
+      "patterns": [
+        {
+          "match": "\\b(log_density|log_prior|log_likelihood)\\s*(=)(?!=)",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.density.lapsampler"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.lapsampler"
+            }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_])((?:\\.\\.?/|/)[^()\\s,;:]+)(::)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "string.unquoted.path.lapsampler"
+            },
+            "2": {
+              "name": "punctuation.accessor.double-colon.lapsampler"
+            },
+            "3": {
+              "name": "entity.name.function.lapsampler"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(::)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.namespace.lapsampler"
+            },
+            "2": {
+              "name": "punctuation.accessor.double-colon.lapsampler"
+            },
+            "3": {
+              "name": "entity.name.function.lapsampler"
+            }
+          }
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    }
+  }
+}

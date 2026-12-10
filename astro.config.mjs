@@ -1,0 +1,131 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+
+// TextMate grammars copied from laplace_tools/vscode-laplace/syntaxes
+// (run `npm run sync-grammars` to refresh). Code blocks on the site are
+// highlighted exactly like the editor extension.
+import laplace from './src/grammars/laplace.tmLanguage.json' with { type: 'json' };
+import laplacelib from './src/grammars/laplacelib.tmLanguage.json' with { type: 'json' };
+import laplacetest from './src/grammars/laplacetest.tmLanguage.json' with { type: 'json' };
+import lapkernel from './src/grammars/lapkernel.tmLanguage.json' with { type: 'json' };
+import lapsampler from './src/grammars/lapsampler.tmLanguage.json' with { type: 'json' };
+
+/** @param {any} grammar @param {string[]} aliases */
+const lang = (grammar, aliases = []) => ({ ...grammar, aliases });
+
+export default defineConfig({
+	site: 'https://laplace-lang.org',
+	markdown: {
+		remarkPlugins: [remarkMath],
+		rehypePlugins: [rehypeKatex],
+	},
+	integrations: [
+		starlight({
+			title: 'Laplace',
+			description:
+				'Laplace adds a package manager, namespaced imports and reusable model components to Stan, and compiles to plain, readable .stan.',
+			logo: { src: './src/assets/logo.svg', alt: 'Laplace' },
+			favicon: '/favicon.svg',
+			social: [
+				{ icon: 'github', label: 'GitHub', href: 'https://github.com/laplace-lang/laplace' },
+			],
+			editLink: {
+				baseUrl: 'https://github.com/laplace-lang/website/edit/main/',
+			},
+			customCss: [
+				'@fontsource-variable/inter',
+				'@fontsource-variable/jetbrains-mono',
+				'katex/dist/katex.min.css',
+				'./src/styles/theme.css',
+			],
+			expressiveCode: {
+				themes: ['github-dark-default', 'github-light-default'],
+				shiki: {
+					langs: [
+						// `.stan` output is highlighted with the laplace grammar:
+						// laplace is a superset of Stan's surface syntax.
+						lang(laplace, ['stan']),
+						lang(laplacelib),
+						lang(laplacetest),
+						lang(lapkernel),
+						lang(lapsampler),
+					],
+				},
+				styleOverrides: {
+					borderRadius: '0.6rem',
+					codeFontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
+				},
+			},
+			sidebar: [
+				{
+					label: 'Get started',
+					items: [
+						'start/overview',
+						'start/installation',
+						'start/first-model',
+						'start/for-stan-users',
+					],
+				},
+				{
+					label: 'The language',
+					items: [
+						'language/project-layout',
+						'language/library-block',
+						'language/namespaces',
+						'language/visibility',
+						'language/functions-as-arguments',
+						'language/templates',
+						'language/macros',
+						'language/doc-comments',
+						'language/generated-stan',
+					],
+				},
+				{
+					label: 'Libraries',
+					items: [
+						'libraries/using',
+						'libraries/writing',
+						'libraries/testing',
+						'libraries/dependencies',
+						'libraries/publishing',
+						'libraries/official',
+					],
+				},
+				{
+					label: 'LapKernel',
+					collapsed: true,
+					items: [
+						'lapkernel/why',
+						'lapkernel/basics',
+						'lapkernel/built-in-kernels',
+						'lapkernel/composing',
+						'lapkernel/writing-kernels',
+						'lapkernel/diagnostics',
+					],
+				},
+				{
+					label: 'Backends',
+					collapsed: true,
+					items: ['backends/stan', 'backends/jax', 'backends/choosing'],
+				},
+				{ label: 'Examples', link: '/examples/' },
+				{
+					label: 'Reference',
+					collapsed: true,
+					items: [
+						'reference/cli',
+						'reference/manifest',
+						'reference/lockfile',
+						'reference/grammar',
+						'reference/lapkernel',
+						'reference/errors',
+						'reference/design-decisions',
+					],
+				},
+			],
+		}),
+	],
+});

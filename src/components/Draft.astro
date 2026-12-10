@@ -1,0 +1,24 @@
+---
+// Placeholder shown on pages whose content has not been written and approved yet.
+// Usage: <Draft planned={['First topic', 'Second topic']} />
+interface Props {
+	planned?: string[];
+}
+const { planned = [] } = Astro.props;
+---
+
+<div class="lp-draft not-content">
+	<strong>This page has not been written yet.</strong>
+	{
+		planned.length > 0 && (
+			<>
+				<p>Planned content:</p>
+				<ul>
+					{planned.map((item) => (
+						<li>{item}</li>
+					))}
+				</ul>
+			</>
+		)
+	}
+</div>

@@ -1,0 +1,109 @@
+/*
+ * Laplace site theme. The palette comes from the logo:
+ *   violet-900 #4c1d95 (mark background), violet-500 #8b5cf6 (Gaussian),
+ *   #b18cf2 / #62239b (the calligraphic L file icon, dark / light).
+ */
+
+:root {
+	--sl-font: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+	--sl-font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
+	/* Dark theme (default) */
+	--sl-color-accent-low: #2a1257;
+	--sl-color-accent: #8b5cf6;
+	--sl-color-accent-high: #ddd0fb;
+	--sl-color-white: #ffffff;
+	--sl-color-gray-1: #ecebf3;
+	--sl-color-gray-2: #c4c1d4;
+	--sl-color-gray-3: #9590ad;
+	--sl-color-gray-4: #5d5875;
+	--sl-color-gray-5: #3a3650;
+	--sl-color-gray-6: #1f1c2e;
+	--sl-color-black: #13111c;
+
+	--lp-glow: rgba(139, 92, 246, 0.35);
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #ede6ff;
+	--sl-color-accent: #6d28d9;
+	--sl-color-accent-high: #3b1678;
+	--sl-color-white: #13111c;
+	--sl-color-gray-1: #1f1c2e;
+	--sl-color-gray-2: #3a3650;
+	--sl-color-gray-3: #5d5875;
+	--sl-color-gray-4: #8e89a6;
+	--sl-color-gray-5: #c9c5d8;
+	--sl-color-gray-6: #f1eff7;
+	--sl-color-gray-7: #f8f7fc;
+	--sl-color-black: #ffffff;
+
+	--lp-glow: rgba(139, 92, 246, 0.22);
+}
+
+/* Slightly tighter, more modern headings */
+.sl-markdown-content :is(h1, h2, h3, h4) {
+	letter-spacing: -0.02em;
+}
+h1#_top {
+	letter-spacing: -0.03em;
+	font-weight: 700;
+}
+
+/* Translucent header */
+.header {
+	backdrop-filter: blur(12px);
+	background-color: color-mix(in srgb, var(--sl-color-black) 80%, transparent);
+}
+
+/* Landing page: soft violet glow behind the calligraphic L */
+.hero {
+	position: relative;
+}
+.hero > img {
+	filter: drop-shadow(0 0 3.5rem var(--lp-glow));
+}
+[data-has-hero] .page {
+	background:
+		radial-gradient(60rem 30rem at 70% -5%, var(--lp-glow), transparent 70%),
+		var(--sl-color-black);
+}
+[data-has-hero] .header {
+	background-color: transparent;
+}
+.hero .tagline {
+	color: var(--sl-color-gray-2);
+	max-width: 36rem;
+}
+
+/* Cards: subtle lift */
+.card {
+	border-radius: 0.75rem;
+	transition:
+		transform 0.15s ease,
+		border-color 0.15s ease;
+}
+.card:hover {
+	transform: translateY(-2px);
+	border-color: var(--sl-color-accent);
+}
+
+/* Draft-page banner used while content is being written */
+.lp-draft {
+	border: 1px dashed var(--sl-color-gray-4);
+	border-radius: 0.75rem;
+	padding: 1rem 1.25rem;
+	color: var(--sl-color-gray-2);
+}
+
+/* Primary buttons: solid violet with white text in both themes */
+.sl-link-button.primary {
+	background-color: #7c3aed;
+	border-color: #7c3aed;
+	color: #ffffff;
+}
+.sl-link-button.primary:hover {
+	background-color: #6d28d9;
+	border-color: #6d28d9;
+	color: #ffffff;
+}

@@ -1,0 +1,23 @@
+{/*
+  Dark-first override of Starlight's ThemeProvider. A first-time visitor gets
+  the dark theme (stored, so the theme picker shows "Dark"); choosing Light or
+  Auto in the picker still works and is remembered. Inlined to avoid a flash.
+*/}
+<script is:inline>
+	(() => {
+		const key = 'starlight-theme';
+		const canStore = typeof localStorage !== 'undefined';
+		let stored = canStore && localStorage.getItem(key);
+		if (!stored) {
+			stored = 'dark';
+			if (canStore) localStorage.setItem(key, stored);
+		}
+		const theme =
+			stored === 'auto'
+				? window.matchMedia('(prefers-color-scheme: light)').matches
+					? 'light'
+					: 'dark'
+				: stored;
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script>

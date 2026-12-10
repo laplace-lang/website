@@ -29,6 +29,10 @@ export default defineConfig({
 				'Laplace adds a package manager, namespaced imports and reusable model components to Stan, and compiles to plain, readable .stan.',
 			logo: { src: './src/assets/logo.svg', alt: 'Laplace' },
 			favicon: '/favicon.svg',
+			components: {
+				// Dark theme by default (see the component).
+				ThemeProvider: './src/components/ThemeProvider.astro',
+			},
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/laplace-lang/laplace' },
 			],

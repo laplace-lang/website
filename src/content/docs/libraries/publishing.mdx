@@ -1,8 +1,232 @@
 ---
 title: "Releasing and publishing"
-description: "Tagging releases and publishing to the Laplace registry."
+description: "How to give your library a version, and how to add it to the Laplace registry."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace release", "Registering a package name", "laplace publish", "laplace yank", "Registry policy"]} />
+There are two steps to share a library, and you can stop after the first:
+
+- **Releasing** gives the current state of your library a version number. After that, anyone can use
+  it from your git repository.
+- **Publishing** adds that version to the Laplace registry. After that, people can find it with
+  `laplace search`, and add it by its name.
+
+## Before you start
+
+Your library needs to be in a git repository that others can read, for example on GitHub. If it is
+not there yet, create an empty repository on GitHub and run this in your library's folder:
+
+```sh
+git init
+git add .
+git commit -m "First version"
+git remote add origin https://github.com/your-name/curves
+git push -u origin main
+```
+
+<Aside type="tip">
+Create a file called `.gitignore` with the line `build/` in it first, so that the files that
+`laplace test` creates do not end up in the repository.
+</Aside>
+
+## Releasing a version
+
+### Choose the number
+
+You tell Laplace which part of the version should go up:
+
+| You have | Use | 0.2.0 becomes | 1.4.2 becomes |
+| --- | --- | --- | --- |
+| Repaired something | `patch` | 0.2.1 | 1.4.3 |
+| Added something | `minor` | 0.3.0 | 1.5.0 |
+| Changed or removed something that people use | `major` | 1.0.0 | 2.0.0 |
+
+Below 1.0, use `minor` for changes that can break other people's models. `major` takes you to
+1.0.0, which tells people that they can rely on your library.
+
+You can also write the number yourself, as in `laplace release 1.0.0`.
+
+### See what would happen
+
+```sh
+laplace release minor --dry-run
+```
+
+```
+release gate: laplace test
+
+running 4 tests of curves 0.1.0
+test "gompertz matches R" ... ok
+test "logistic matches R" ... ok
+test "logistic reaches half of its height at the midpoint" ... ok
+test "logistic ends at its full height" ... ok
+
+test result: ok. 4 passed; 0 failed
+releasing curves 0.1.0 -> 0.2.0 (tag `0.2.0`: no version tags yet, so the bare version is used (laplace's convention))
+  1. would set version = "0.2.0" in laplace.toml (was 0.1.0)
+  2. would commit it: "release 0.2.0"
+  3. would tag the commit `0.2.0`
+  4. would push branch `main` to `origin`
+  5. would push tag `0.2.0` to `origin`
+dry run: nothing was changed
+```
+
+With `--dry-run`, Laplace runs your tests and checks everything, but changes nothing. If there is a
+problem, it tells you what to do. For example:
+
+```
+error: tracked files have uncommitted changes -- commit or stash them first:
+M curves.laplacelib
+```
+
+### Do it
+
+If you are happy with the plan, run the same command without `--dry-run`:
+
+```sh
+laplace release minor
+```
+
+```
+released curves 0.2.0 -- depend on it with `laplace add curves --git <url> --tag 0.2.0`
+```
+
+Your library now has a version. Anyone can add it to their project:
+
+```sh
+laplace add curves --git https://github.com/your-name/curves --tag 0.2.0
+```
+
+<Aside type="note">
+The new version has to be higher than the one in `laplace.toml`. `laplace init` starts at 0.1.0, so
+your first release will usually be 0.2.0.
+</Aside>
+
+## Publishing to the registry
+
+The registry is a public list of libraries. It stores where each one is, but not the code itself.
+Your code stays in your own repository.
+
+### What your library needs
+
+- **A released version**, as described above.
+- **Tests** that pass and that call every public function. See
+  [Testing libraries](/libraries/testing/).
+- **`license` and `authors`** in `laplace.toml`. The license has to be an open source license.
+- **A good name**: in lower case, with at least three characters. Some names are reserved, such as
+  words from Stan or Python.
+- **Only registered dependencies.** If your library uses others, they have to be in the registry too.
+
+To check that all public functions have a test, run:
+
+```sh
+laplace test --require-coverage
+```
+
+### Register the name, once
+
+<Steps>
+
+1. Run this in your library's folder:
+
+   ```sh
+   laplace publish
+   ```
+
+   The first time, Laplace does not know the name yet, and gives you a link:
+
+   ```
+   error: `curves` is not registered in the package index https://github.com/laplace-lang/laplace-registry
+     registering a name is a reviewed issue, not something `laplace publish` does. Open this pre-filled form:
+       https://github.com/laplace-lang/laplace-registry/issues/new?template=register.yml&name=curves&...
+     then run `laplace publish` again once a maintainer has approved it
+   ```
+
+2. Open the link. You see a form on GitHub that is already filled in. Check it and send it.
+
+3. Wait for an answer. A person looks at your library, and above all at its tests. If something is
+   missing, they will tell you in the same place.
+
+</Steps>
+
+When your name is approved, it belongs to you. Nobody else can publish under it.
+
+### Publish a version
+
+Run the same command again. You need the [GitHub command line tool](https://cli.github.com) for
+this, `gh`:
+
+```sh
+laplace publish
+```
+
+```
+publishing curves 0.2.0 (tag `0.2.0`, commit 3a3e2dd277362b32ddad42555cf75df4c970707a)
+publish gate: laplace test
+
+running 4 tests of curves 0.2.0
+test "gompertz matches R" ... ok
+test "logistic matches R" ... ok
+test "logistic reaches half of its height at the midpoint" ... ok
+test "logistic ends at its full height" ... ok
+
+test result: ok. 4 passed; 0 failed
+opened pull request `publish curves 0.2.0`: https://github.com/laplace-lang/laplace-registry/pull/12
+```
+
+Laplace downloads a fresh copy of the version you released, runs its tests, and sends the result to
+the registry. There, everything is checked once more. If all is well, your version is accepted
+automatically.
+
+After that, everyone can use it:
+
+```sh
+laplace add curves
+```
+
+If you would like to try it first, `laplace publish --dry-run` does all the checks and sends nothing.
+
+## Later versions
+
+From now on, every new version takes two commands:
+
+```sh
+laplace release patch
+laplace publish
+```
+
+You do not have to register again, and nobody has to approve it by hand.
+
+## If you published a mistake
+
+A published version **cannot be changed or deleted**. Other people's results may depend on it. You
+can do two things:
+
+1. **Publish a corrected version.** This is almost always the right answer.
+
+2. **Take the bad version back**, so that nobody starts to use it:
+
+   ```sh
+   laplace yank curves@0.3.0
+   ```
+
+   New projects then get another version. Projects that already use 0.3.0 continue to work.
+
+If you took back the wrong one, `laplace yank curves@0.3.0 --undo` restores it.
+
+## Using code from someone else
+
+If you have adapted code from another project, check that its license allows this, and say so in
+`laplace.toml`:
+
+```toml
+credits = ["The gompertz function is adapted from <project> by <author>, BSD-3-Clause"]
+```
+
+This is fair to the original author, and the registry requires it.
+
+## The rules of the registry
+
+The full rules, including how to hand over a library to someone else, are in the
+[registry policy](https://github.com/laplace-lang/laplace-registry/blob/main/POLICY.md).

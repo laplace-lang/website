@@ -1,8 +1,211 @@
 ---
 title: "Writing your own library"
-description: "Turning your functions into a package others can import."
+description: "How to turn your functions into a library that others can import."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace new and the package layout", "Manifest metadata", "Public and private functions", "Depending on other packages"]} />
+Do you copy the same function from model to model? Then it is time to put it into a library.
+You can keep the library to yourself, share it with your team, or publish it for everyone.
+
+We build a library called `curves`, with two growth curves.
+
+## 1. Write the functions
+
+Make a folder with the name of your library, and a file that ends in `.laplacelib`:
+
+```laplacelib title="curves/curves.laplacelib"
+// @laplace
+// @brief The height of a plant on each day, as an S-shaped curve.
+// @param t The days.
+// @param height The final height.
+// @param midpoint The day of fastest growth.
+// @param speed How quickly the plant grows.
+// @return The height on each day.
+pub vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(scaled_time(t, midpoint, speed));
+}
+
+// @laplace
+// @brief The height of a plant on each day, as a curve that slows down gradually.
+// @param t The days.
+// @param height The final height.
+// @param midpoint The day of fastest growth.
+// @param speed How quickly the plant grows.
+// @return The height on each day.
+pub vector gompertz(vector t, real height, real midpoint, real speed) {
+  return height * exp(-exp(-scaled_time(t, midpoint, speed)));
+}
+
+vector scaled_time(vector t, real midpoint, real speed) {
+  return speed * (t - midpoint);
+}
+```
+
+These are ordinary Stan functions, with two things added:
+
+- **`pub`** marks the functions that others may use. `scaled_time` does not have it, so it stays
+  private. See [Visibility](/language/visibility/).
+- **The comments** are what `laplace doc` and the editor show to your users. See
+  [Doc comments](/language/doc-comments/).
+
+A library can also contain [templates](/language/templates/) and [macros](/language/macros/).
+
+## 2. Let Laplace set up the rest
+
+Go into the folder and run:
+
+```sh
+laplace init
+```
+
+```
+wrote laplace.toml for `curves`
+no `exports` key written: every source is .laplacelib, where `pub` decides what is public
+public (`pub`, documented): gompertz, logistic
+private (no `pub`; write `pub` in front of an item to publish it -- `exports` does not apply to .laplacelib items): scaled_time
+note: no `license` set -- add an SPDX expression such as `license = "MIT"` (the laplace-lang registry will require one)
+wrote tests/example.laplacetest -- replace it with real tests and run them with `laplace test`
+```
+
+Read the lines that start with `public` and `private`. They show what others will be able to
+use, so this is a good moment to notice a missing `pub`.
+
+You now have:
+
+<FileTree>
+
+- curves/
+  - curves.laplacelib your functions
+  - **laplace.toml** the name and version of the library
+  - tests/
+    - **example.laplacetest** a first test, for you to replace
+
+</FileTree>
+
+## 3. Describe your library
+
+Open `laplace.toml` and fill in what is missing:
+
+```toml title="curves/laplace.toml"
+name = "curves"
+version = "0.1.0"
+description = "Growth curves for plants and animals"
+authors = ["Your Name"]
+license = "MIT"
+repository = "https://github.com/your-name/curves"
+```
+
+| Line | What to write |
+| --- | --- |
+| `name` | What people write after `import`. Use letters, numbers and single underscores. For the registry it has to be in lower case, with at least three letters. |
+| `version` | The version. `laplace release` changes it for you later. |
+| `description` | One line that says what the library is for. |
+| `authors` | Everyone who wrote it. You can add an email: `"Your Name <you@example.org>"`. |
+| `license` | What others may do with your code. If you are not sure, [choosealicense.com](https://choosealicense.com) helps you decide. |
+| `repository` | Where the source code is. |
+| `credits` | If you adapted code from someone else: where it is from, who wrote it, and its license. |
+
+Only `name` and `version` are needed to use the library. To publish it, you also need `authors`
+and `license`.
+
+If you use git, `laplace init` fills in your name and the repository. It also recognises the most
+common licenses when there is a `LICENSE` file in the folder.
+
+## 4. Try it in a model
+
+The best way to see if a library is pleasant to use is to use it. Make a model in a folder next
+to the library, and add the library by its path:
+
+```sh
+laplace add curves --path ../curves
+```
+
+Laplace reads the library again at every build. So you can change a function, build the model,
+and see the result, without any step in between.
+
+Then write tests. [Testing libraries](/libraries/testing/) is the next page.
+
+## If you already have Stan functions
+
+You do not have to rewrite them. Laplace also accepts plain `.stan` files in a library. The
+file must contain only the functions, without a `functions { }` block around them:
+
+```stan title="helpers/helpers.stan"
+real half(real x) {
+  return x / 2;
+}
+
+real third(real x) {
+  return x / 3;
+}
+```
+
+Plain Stan has no `pub`, so you list the public functions in `laplace.toml` instead:
+
+```toml title="helpers/laplace.toml" {3}
+name = "helpers"
+version = "0.1.0"
+exports = ["half", "third"]
+```
+
+This is a quick way to start. A `.laplacelib` file can do more: it can use other libraries, and
+contain templates and macros. Changing to it is easy: rename the file, write `pub` in front of the
+public functions, and delete the `exports` line.
+
+## Using several files
+
+You can split a library into as many files as you like. They all belong together, so functions in
+one file can call functions in another.
+
+Put all of them directly in the folder of the library, next to `laplace.toml`. Laplace does not
+look into subfolders.
+
+## Using another library in yours
+
+A library can import other libraries, just as a model can. Add it first, in the folder of your
+library:
+
+```sh
+laplace add curves
+```
+
+Then import it at the top of the file:
+
+```laplacelib title="growth/growth.laplacelib"
+library {
+  import curves
+}
+
+// @laplace
+// @brief How much of its final height a plant has reached, in percent.
+pub vector percent_grown(vector t, real midpoint, real speed) {
+  return curves::logistic(t, 100, midpoint, speed);
+}
+```
+
+People who use `growth` do not have to do anything. Laplace fetches `curves` for them.
+
+Only add a library if it really helps you. Everything you depend on is something that your users
+depend on as well.
+
+## If your library needs a certain version of Laplace
+
+Newer features do not work in older versions of Laplace. You can say what your library needs:
+
+```toml title="laplace.toml"
+laplace = ">=0.3"
+```
+
+Someone with an older version then gets a clear message that tells them to update, instead of a
+confusing error.
+
+## Advice for a library that people like to use
+
+- **Keep it small.** A library about one topic is easier to find, to understand and to test.
+- **Make little public.** You can add a `pub` at any time. Taking one away breaks the models of
+  other people.
+- **Choose clear names.** People will read `curves::logistic`, so there is no need to call the
+  function `logistic_curve`.
+- **Describe every argument**, with its unit or its limits where that matters.
+- **Add a `README.md`** with a short, complete example.

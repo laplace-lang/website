@@ -1,8 +1,260 @@
 ---
 title: "Installing and using libraries"
-description: "Finding, adding and updating libraries."
+description: "How to find a library, add it to your project, and keep it up to date."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace search and laplace info", "laplace add, with a version range", "laplace install and the lockfile", "laplace update", "Git and path dependencies"]} />
+A library is a set of functions, templates and macros that someone has written for you to
+use. This page shows how to find one, add it to your project and update it.
+
+<Aside type="note">
+The Laplace registry has just opened, so there are not many libraries in it yet. The names on
+this page, such as `curves`, are examples.
+</Aside>
+
+## In short
+
+<Steps>
+
+1. Find a library:
+
+   ```sh
+   laplace search growth
+   ```
+
+2. Add it to your project:
+
+   ```sh
+   laplace add curves
+   ```
+
+3. Import it in your model, and use it:
+
+   ```laplace
+   library {
+     import curves
+   }
+   ```
+
+</Steps>
+
+The rest of this page explains each step.
+
+## Finding a library
+
+`laplace search` looks for a word in the names and descriptions of all libraries:
+
+```sh
+laplace search growth
+```
+
+```
+curves  0.2.0  Growth curves for plants and animals  (MIT)
+```
+
+For each library you see its name, its newest version, what it does, and its license. To see
+all libraries, leave out the word.
+
+To learn more about one of them, use `laplace info`:
+
+```sh
+laplace info curves
+```
+
+```
+curves
+  description Growth curves for plants and animals
+  repository  https://github.com/your-name/curves
+  owners      your-name
+  license     MIT
+  authors     Your Name
+  registered  2026-12-13, issue #7 (https://github.com/laplace-lang/laplace-registry/issues/7)
+  versions
+    0.2.0  tag 0.2.0
+```
+
+The `repository` line is the most useful one. There you can read the source code and the
+tests.
+
+### What the registry checks
+
+These libraries are in the **Laplace registry**, a public list that we maintain. A library
+only gets in if it has tests for all its public functions, and a person has looked at those
+tests. Every new version has to pass its tests too.
+
+That makes mistakes less likely, but it does not rule them out. If your results depend on a
+function, have a look at how it is tested.
+
+## Adding a library
+
+Run this in the folder of your project:
+
+```sh
+laplace add curves
+```
+
+```
+laplace.toml now requires `laplace = ">=0.4"` -- laplace.lock records packages from the package index, which compilers before 0.4.0 cannot read
+added curves@0.2.0
+```
+
+Laplace downloads the newest version and writes it down in two files:
+
+- `laplace.toml` says which libraries you want.
+- `laplace.lock` says which exact versions you got.
+
+The first time, you also see the message about `laplace = ">=0.4"`. It only means that older
+versions of Laplace cannot open this project.
+
+You can now import the library in a model, as shown in
+[The library block and imports](/language/library-block/).
+
+### Seeing what is inside
+
+`laplace doc` lists the functions of a library that you have added:
+
+```sh
+laplace doc curves
+```
+
+```
+curves 0.2.0
+Growth curves for plants and animals
+
+license     MIT
+authors     Your Name
+repository  https://github.com/your-name/curves
+
+functions
+  curves::gompertz  The height of a plant on each day, as a curve that slows down gradually.
+  curves::logistic  The height of a plant on each day, as an S-shaped curve.
+```
+
+To read about a single function, add its name: `laplace doc curves::logistic`.
+
+### Choosing a version
+
+Usually you want the newest version. If you need another one, write it after an `@`:
+
+```sh
+laplace add curves@0.2
+```
+
+This gives you the newest version that starts with 0.2. You can use the same command later to
+switch to a different version. [Dependencies and versions](/libraries/dependencies/) explains
+how versions work.
+
+## Setting up a project on another computer
+
+When you get a project from someone else, or open your own on a new computer, run:
+
+```sh
+laplace install
+```
+
+```
+installed 1 package
+```
+
+It downloads exactly the versions written in `laplace.lock`, even if newer ones exist. That
+way, everyone who works on the project gets the same model.
+
+It also checks that each library is still the same as when it was added. If the author has
+changed the files without giving them a new version, Laplace stops and tells you.
+
+<Aside type="caution">
+`laplace install` only reads `laplace.lock`, so share this file together with your project. If it
+is missing, the command says `installed 0 packages` and does nothing. In that case, add the
+libraries again.
+</Aside>
+
+## Updating a library
+
+Your project stays on the version it has until you ask for a newer one:
+
+```sh
+laplace update curves
+```
+
+```
+updated curves to 0.2.1
+```
+
+This only takes versions that should not break your model. From 0.2.0, for example, it goes to
+0.2.1 but not to 0.3.0. To move to 0.3, ask for it:
+
+```sh
+laplace add curves@0.3
+```
+
+After an update, build your model again and look at what changed in the `.stan` file.
+
+## Libraries that are not in the registry
+
+You can use any library that has its own git repository, for example on GitHub. Tell Laplace
+where it is, and which version you want:
+
+```sh
+laplace add curves --git https://github.com/your-name/curves --tag 0.2.0
+```
+
+```
+added curves@0.2.0 (git)
+```
+
+The `--tag` is the name of a version in the repository. On GitHub, you find them under *Tags*.
+You have to choose one, so that your project does not change when the author continues to work.
+If you mistype it, Laplace shows you which ones there are:
+
+```
+error: `9.9` does not exist in https://github.com/your-name/curves
+  available tags: 0.2.0, 0.2.1, 0.3.0
+  help: did you mean `--tag 0.3.0`?
+```
+
+Two more options are sometimes useful:
+
+- `--rev` takes a commit instead of a tag, if the author has not made any tags.
+- `--subdir` says in which folder the library is, if it is not at the top of the repository.
+
+<Aside type="caution">
+Nobody has checked these libraries for you. Only use them if you trust the author, or have read
+the code.
+</Aside>
+
+## Libraries on your own computer
+
+If the library is in a folder on your computer, give its path:
+
+```sh
+laplace add curves --path ../curves
+```
+
+This is meant for writing a library and trying it out at the same time. Laplace reads the
+folder again at every build, so you see your changes immediately.
+
+Other people do not have this folder, so switch to a published version before you share the
+project. `laplace install` reminds you of this.
+
+## Removing a library
+
+There is no command for this yet. Do it by hand:
+
+1. Remove its `import` line from your models.
+2. Remove it from `laplace.toml`.
+3. Delete `laplace.lock`, and add the libraries that you still need again with `laplace add`.
+
+## All commands at a glance
+
+| Command | What it does |
+| --- | --- |
+| `laplace search <word>` | Find libraries |
+| `laplace info <library>` | Show details about a library, including all versions |
+| `laplace add <library>` | Add a library to the project, or switch to another version |
+| `laplace doc <library>` | List its functions |
+| `laplace install` | Download the versions written in `laplace.lock` |
+| `laplace update <library>` | Move to the newest version that fits |
+
+`search`, `info`, `add` and `update` ask the registry for news first. Without an internet
+connection, add `--offline` to use what was downloaded last time.

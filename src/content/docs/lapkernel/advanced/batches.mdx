@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 Each time a kernel asks for the log density, the model goes through **all** the data. With a thousand observations, this is nothing. With a hundred million, it takes seconds, or the data does not even fit into the memory.
 
-A **batch** is a small random part of the data, for example 100 observations. The kernels on this page read only one batch in each step. They are the sampling version of how neural networks are trained.
+A **batch** is a small random part of the data, for example 100 observations. The kernels on this page read only one batch in each step. They are the sampling version of how neural networks are trained, and this is also where they are used most: for **Bayesian neural networks**, with many weights and a lot of data.
 
 There is a price: the result is only **approximate**. So this page also shows how large the error is, and how to control it.
 
@@ -106,14 +106,16 @@ To be exact, the steps must be small. Then the chain needs many steps. This is t
 
 You do not have to find `eps` by hand. Laplace comes with two kernels that do it for you:
 
-- **`sgld`** is the kernel from above, with a scale for each parameter, and a step size that is calculated from the error that you allow.
-- **`sghmc`** also keeps its direction from step to step, similar to [this one](/lapkernel/advanced/examples/persistent/).
+- **`sgld`** ([explained here](/lapkernel/advanced/examples/sgld/)) is the kernel from above, with a scale for each parameter, and a step size that is calculated from the error that you allow.
+- **`sghmc`** ([explained here](/lapkernel/advanced/examples/sghmc/)) also keeps its direction from step to step.
 
 Their most important setting is `noise`. With the default, 0.1, the variance is about 10% too large, so the standard deviation is about 5% too large. With `sgld()` on the model above, we get 0.0211 instead of 0.0204.
 
 ```lapsampler
 rest : sgld(noise = 0.05);
 ```
+
+They work well for regression models. **For neural networks, they do not work reliably yet.** See [the warning](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
 
 ## When is this useful?
 
@@ -125,7 +127,7 @@ Use batches if
 
 - the data **does not fit** into the memory of your computer or graphics card,
 - one evaluation takes **seconds**, and you need a first answer soon,
-- you want to develop new methods of this kind.
+- your model is a **neural network**. Then an approximate posterior is often the only one that you can get. The page about [SGLD](/lapkernel/advanced/examples/sgld/) shows a complete example.
 
 ## A little history
 

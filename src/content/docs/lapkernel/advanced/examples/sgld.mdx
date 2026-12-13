@@ -1,0 +1,237 @@
+---
+title: "SGLD: sampling a neural network"
+description: "Stochastic gradient Langevin dynamics, explained from the inside, with a Bayesian neural network."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import NetworkFit from '../../../../../components/NetworkFit.astro';
+
+If you come from Stan, you have probably never used this method. In another world, it is well known: **Bayesian deep learning**, where one wants the posterior of the weights of a neural network.
+
+There, the usual samplers have a hard time. Networks have thousands or millions of parameters, and learn from millions of observations. A single gradient over all the data may take minutes, and NUTS needs hundreds of them for one draw.
+
+**SGLD**, *stochastic gradient Langevin dynamics*, only looks at a small [batch of the data](/lapkernel/advanced/batches/) in each step.
+
+<Aside type="caution" title="Approximate, and only on JAX">
+The draws are not exactly from the posterior. And you need the [JAX backend](/backends/jax/). Read [Kernels for batches of data](/lapkernel/advanced/batches/) first. It explains what a batch is, and where the error comes from.
+</Aside>
+
+## Why a Bayesian neural network?
+
+A normal neural network is trained: you look for **one** set of weights that fits the data well. Then it gives one answer for each question, and always sounds equally sure.
+
+A Bayesian network has a **posterior** for the weights. Each draw is a complete network. If we ask all of them, they agree where there was data, and disagree where there was none. So the network knows **what it does not know**.
+
+## From training to sampling
+
+This is how a network is normally trained, with *stochastic gradient descent*. In each step, take a batch, and go a little uphill:
+
+$$
+\theta_{t+1} = \theta_t + \frac{\varepsilon}{2}\, \hat{g}(\theta_t) .
+$$
+
+$\theta$ are the weights (our `q`), and $\hat{g}$ is the gradient, estimated from a batch $\mathcal{B}$ with $n$ of the $N$ observations:
+
+$$
+\hat{g}(\theta) = \nabla \log p(\theta) + \frac{N}{n} \sum_{i \in \mathcal{B}} \nabla \log p(y_i \mid \theta) .
+$$
+
+SGLD adds one single thing, a random number:
+
+$$
+\theta_{t+1} = \theta_t + \frac{\varepsilon}{2}\, \hat{g}(\theta_t) + \sqrt{\varepsilon}\; \xi_t, \qquad \xi_t \sim \text{normal}(0, 1) .
+$$
+
+That is the whole method. Without the noise, the weights run to a good place and stay there. With the noise, they wander around it, and visit each place as often as the posterior demands.
+
+## The code
+
+```lapkernel title="noisy_descent.lapkernel"
+kernel noisy_descent : jax uses batches {
+  tuning {
+    real<lower=0> eps = 0.00001;
+  }
+  step {
+    (real lp_est, vector[dim] g) = log_density_grad_batch(q);
+    move(q + eps / 2 * g + sqrt(eps) * std_normal_rng(dim));
+  }
+}
+```
+
+You can see the formula directly. `log_density_grad_batch(q)` gives $\hat{g}$, including the factor $N / n$ and the prior. There is no accept or reject, so the step ends with `move`.
+
+(On the page about [batches](/lapkernel/advanced/batches/), we wrote `eps^2` instead of `eps`. This is the same method, with another unit for the step size. Here, we use the form that is common in the literature.)
+
+## Why exactly this noise?
+
+Why $\sqrt{\varepsilon}$, and not some other size? Let us look at the simplest posterior: one parameter, with mean 0 and variance $\sigma^2$. Its gradient is $-\theta / \sigma^2$. So
+
+$$
+\theta_{t+1} = \left(1 - \frac{\varepsilon}{2 \sigma^2}\right) \theta_t + \sqrt{\varepsilon}\; \xi_t .
+$$
+
+After a long time, the variance does not change any more. If we call it $V$, then
+
+$$
+V = \left(1 - \frac{\varepsilon}{2 \sigma^2}\right)^2 V + \varepsilon
+\quad\Longrightarrow\quad
+V = \frac{\sigma^2}{1 - \varepsilon / (4 \sigma^2)} .
+$$
+
+For small $\varepsilon$, this is $\sigma^2$: the right answer. With twice the noise, we would get twice the variance. So the **drift** pulls the chain together, the **noise** pushes it apart, and only with this ratio do they meet at the posterior.
+
+You also see two limits:
+
+- The result is only exact for $\varepsilon \to 0$.
+- If $\varepsilon$ is larger than $4 \sigma^2$, the chain explodes. So the **narrowest** direction decides how large the steps may be.
+
+And then there is the noise of the batch, which comes on top. As we [calculated before](/lapkernel/advanced/batches/#how-large-is-the-error), it makes the variance too large by the share $\tfrac{1}{4} \varepsilon \operatorname{Var}(\hat{g})$.
+
+## An example
+
+We have 1,000 observations of a curve. But there is a **gap**: no observations between −0.6 and 0.6. We want a small network with 8 hidden units to learn the curve.
+
+### The model
+
+On JAX, the model is not written in Stan, but as functions in a `.lapkernel` file. [Models for JAX](/backends/target/) explains this in detail.
+
+```lapkernel title="network.lapkernel"
+functions {
+  real prior(matrix W, vector v) {
+    return normal_lpdf(to_vector(W) | 0, 2) + normal_lpdf(v | 0, 1);
+  }
+
+  real likelihood(matrix X, vector y, matrix W, vector v) {
+    vector[rows(X)] f = tanh(X * W) * v;
+    return normal_lpdf(y | f, 0.3);
+  }
+}
+```
+
+- `X` has two columns: a 1, and the value of $x$.
+- `X * W` calculates the input of each hidden unit. `tanh` is the curve that bends it. And `* v` puts the results together.
+
+So this is a function $f(x) = \sum_{h=1}^{8} v_h \tanh(w_{1h} + w_{2h}\, x)$, with 24 weights.
+
+### The sampler
+
+```lapsampler title="network.lapsampler" {6,19}
+sampler network {
+  target {
+    data {
+      int<lower=1> N;
+      int<lower=1> H;
+      batch(100) {
+        matrix[N, 2] X;
+        vector[N] y;
+      }
+    }
+    parameters {
+      matrix[2, H] W;
+      vector[H] v;
+    }
+    log_prior = ./network.lapkernel::prior(W, v);
+    log_likelihood = ./network.lapkernel::likelihood(X, y, W, v);
+  }
+  kernel {
+    rest : ./noisy_descent.lapkernel(eps = 0.00001);
+  }
+}
+```
+
+```sh
+laplace sample --sampler network.lapsampler --backend jax --data data.json \
+  --chains 8 --warmup 200000 --draws 400000 --thin 400
+```
+
+The steps are tiny, so we need very many. `--thin 400` keeps only each 400th draw. On a normal laptop, this takes 38 seconds.
+
+### The result
+
+<NetworkFit />
+
+This is exactly what we wanted. Where there is data, all networks agree. In the gap and outside, they do not know, and they **say** so.
+
+### Is it right?
+
+This network is small enough for NUTS with all the data, so we can check. The table shows the standard deviation of the curve at some places:
+
+| $x$ | What is there? | NUTS | SGLD |
+| --- | --- | --- | --- |
+| −1 | Data | 0.026 | 0.031 |
+| 0 | The gap | 0.438 | 0.445 |
+| 1 | Data | 0.027 | 0.031 |
+| 3 | Outside | 0.318 | 0.313 |
+
+In the gap, where the uncertainty matters most, the difference is only 2%. Where there is data, SGLD is about 20% too unsure, because of the noise of the batches.
+
+Now the other side. SGLD was finished after 38 seconds, and NUTS after 6 minutes. But the chains of SGLD move slowly:
+
+| In the gap, at $x = 0$ | NUTS | SGLD |
+| --- | --- | --- |
+| Time | 370 s | 38 s |
+| Effective sample size | 3,219 | 40 |
+| R-hat | 1.00 | 1.16 |
+
+So for each second, NUTS gives about 8 times as many effective draws, and its R-hat is good. The one of SGLD is too high: these chains should run much longer. **For a network as small as this one, NUTS is the better choice.** We use it here only because we can check the result.
+
+This changes when the data grows. A step of SGLD always looks at 100 observations. A step of NUTS looks at all of them, so with 1,000 times as much data, it takes about 1,000 times as long.
+
+<Aside type="note" title="Compare the curves, not the weights">
+The hidden units can change places without changing the curve. So there are many equivalent peaks, and different chains are at different ones. R-hat for a single weight is meaningless here. Calculate the curve $f(x)$ for each draw, and compare that.
+</Aside>
+
+## The built-in `sgld`
+
+Laplace comes with its own version, `sgld()`. It measures the curvature of each parameter during warmup, and calculates the step size from the error that you allow:
+
+```lapsampler
+rest : sgld(noise = 0.1);
+```
+
+For a logistic regression with 5,000 observations, it worked without any tuning: all means were right, and the standard deviations were only 4 to 7% too large.
+
+<Aside type="danger" title="Do not use the built-in version for neural networks yet">
+On the network of this page, the built-in `sgld` and `sghmc` failed completely. The weights grew to more than 10<sup>100</sup>, without an error message. The likely reason: they use one curvature for the whole posterior, and in a network, it is almost 0 in some directions and places. Then the steps become huge. Until this is solved, use the simple kernel from this page with a small `eps`,
+and always look at the values.
+</Aside>
+
+## Choosing `eps`
+
+1. Start very small, for example with 1 divided by 100 times the number of observations.
+2. Run it, and look at the curve and the size of the weights.
+3. Increase `eps` by a factor of 3 until the run fails or the uncertainty at places with data becomes clearly larger. Then go back one or two steps.
+
+In our example, 0.00001 worked well. With 0.0001, the run stopped with an error, because the weights had become infinite.
+
+## When to use it
+
+- **Bayesian neural networks**, and other models with very many parameters *and* observations.
+- If an **approximate** uncertainty is better than none.
+
+For a regression or a hierarchical model with a few thousand observations, use NUTS. It is exact, and usually faster.
+
+In practice, people often add two improvements:
+
+- **A scale for each weight**, from the size of the last gradients. This is called preconditioned SGLD.
+- **Steps that become larger and smaller again in cycles.** With large steps, the chain travels to another peak. With small ones, it collects draws there.
+
+Both are good exercises for your own kernel.
+
+## A little history
+
+In the early 1990s, David MacKay and Radford Neal showed that neural networks and Bayesian statistics belong together. For his doctoral thesis from 1995, Neal used HMC for this, with networks that are tiny by today's standards. It is the same Neal who invented slice sampling and the funnel.
+
+When networks and data grew, this became impossible. Training worked with batches, but nobody knew how to sample with them.
+
+In 2011, Max Welling and Yee Whye Teh found the answer. They also noticed something beautiful: if you start with large steps and slowly make them smaller, the method first behaves like **training**, and then, by itself, turns into **sampling**. At the beginning, the noise of the batches is the largest, and at the end, the noise that was added.
+
+How good are the results for large networks? In 2021, a group around Pavel Izmailov tested it. They ran HMC with the full data on modern networks, using hundreds of special processors, only to have a reference. Such comparisons show that the approximate methods are useful, but can differ clearly from the true posterior. This is still an active field of research.
+
+## Further reading
+
+- M. Welling and Y. W. Teh (2011). *Bayesian Learning via Stochastic Gradient Langevin Dynamics.* International Conference on Machine Learning.
+- R. M. Neal (1996). *Bayesian Learning for Neural Networks.* Springer.
+- C. Li, C. Chen, D. Carlson and L. Carin (2016). *Preconditioned Stochastic Gradient Langevin Dynamics for Deep Neural Networks.* AAAI Conference on Artificial Intelligence.
+- R. Zhang and others (2020). *Cyclical Stochastic Gradient MCMC for Bayesian Deep Learning.* International Conference on Learning Representations.
+- P. Izmailov and others (2021). *What Are Bayesian Neural Network Posteriors Really Like?* International Conference on Machine Learning.

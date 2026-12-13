@@ -1,0 +1,187 @@
+---
+title: "SGHMC: batches with momentum"
+description: "Stochastic gradient Hamiltonian Monte Carlo, explained from the inside."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+[SGLD](/lapkernel/advanced/examples/sgld/) has no memory. In each step, it looks at a new batch, and goes a little in the direction of this one gradient. Because each batch is different, it trembles back and forth, and moves forward slowly.
+
+**SGHMC**, *stochastic gradient Hamiltonian Monte Carlo*, gives it a **momentum**. The chain keeps moving in the direction in which it was going, and each gradient only changes this direction a little. So the trembling is averaged out.
+
+If you know how neural networks are trained: SGLD is related to SGHMC as simple gradient descent is to *gradient descent with momentum*.
+
+Please read the page about [SGLD](/lapkernel/advanced/examples/sgld/) first. The example is the same.
+
+<Aside type="caution" title="Approximate, and only on JAX">
+Like SGLD, this method is not exact, and needs the [JAX backend](/backends/jax/).
+</Aside>
+
+## The idea, and a trap
+
+HMC is a ball that rolls through a valley. So why not simply do HMC with gradients from batches?
+
+This **does not work**. Each batch gives the ball a small random push. In normal HMC, nothing takes this energy away again. So the ball gets faster and faster, and the draws spread out much too far.
+
+The solution comes from physics: **friction**. Imagine the ball rolling through honey. It loses a little speed all the time. Now we have three forces:
+
+| Force | What it does |
+| --- | --- |
+| The gradient | Pulls the ball towards good places |
+| Friction | Slows it down |
+| Noise | Pushes it at random, so that it does not stop |
+
+If friction and noise are in the right balance, the ball visits each place as often as the posterior demands.
+
+## The formulas
+
+The memory is the **velocity** $v$. In each step:
+
+$$
+\begin{aligned}
+v_{t+1} &= (1 - \alpha)\, v_t + \varepsilon\, \hat{g}(\theta_t) + \sqrt{2 \alpha \varepsilon}\; \xi_t \\
+\theta_{t+1} &= \theta_t + v_{t+1}
+\end{aligned}
+$$
+
+- $(1 - \alpha)\, v_t$: keep most of the velocity. $\alpha$ is the friction, for example 0.1. Then 90% is left after each step.
+- $\varepsilon\, \hat{g}$: the push of the gradient, estimated from a batch.
+- $\sqrt{2 \alpha \varepsilon}\; \xi_t$: the noise.
+
+## The code
+
+```lapkernel title="noisy_momentum.lapkernel"
+kernel noisy_momentum : jax uses batches {
+  tuning {
+    real<lower=0> eps = 0.00001;
+    real<lower=0, upper=1> alpha = 0.1;
+  }
+  state {
+    vector[dim] v = rep_vector(0, dim);
+  }
+  step {
+    (real lp_est, vector[dim] g) = log_density_grad_batch(q);
+    v = (1 - alpha) * v + eps * g + sqrt(2 * alpha * eps) * std_normal_rng(dim);
+    move(q + v);
+  }
+}
+```
+
+The velocity lives in [`state`](/lapkernel/advanced/memory/), because the next step needs it again. At the start, the ball stands still.
+
+Compare this with [persistent momentum](/lapkernel/advanced/examples/persistent/): there, `keep` had the role of $1 - \alpha$. The difference is that this kernel never checks the energy, and never rejects, because with a batch it cannot.
+
+## Why this balance?
+
+**The velocity.** Let us first ignore the gradient. Friction and noise alone give the velocity the variance $S$, with
+
+$$
+S = (1 - \alpha)^2 S + 2 \alpha \varepsilon
+\quad\Longrightarrow\quad
+S = \frac{\varepsilon}{1 - \alpha / 2} \approx \varepsilon .
+$$
+
+So after some time, each velocity is about normal, with variance $\varepsilon$. This does not depend on the friction, because the noise was chosen to fit it. Physicists call such a relation between friction and noise the *fluctuation–dissipation theorem*.
+
+**Position and velocity together.** The method should keep this density unchanged:
+
+$$
+\Pi(\theta, v) \propto \pi(\theta)\; e^{-v^2 / (2 \varepsilon)} .
+$$
+
+For small steps, the movement has two parts. The first is the rolling: $\theta$ changes by $v$, and $v$ by $\varepsilon \nabla \ell(\theta)$. The energy $-\ell(\theta) + v^2 / (2 \varepsilon)$ changes by
+
+$$
+-\nabla \ell \cdot v + \frac{v}{\varepsilon} \cdot \varepsilon\, \nabla \ell = 0 .
+$$
+
+So it stays the same, as in HMC. The second part is friction with noise, which keeps the distribution of $v$, as we have just seen. Both parts keep $\Pi$ unchanged, so the whole does, up to an error from the size of the steps. $\square$
+
+## How is it related to SGLD?
+
+A push does not disappear at once. After one step, the share $1 - \alpha$ is left, then $(1 - \alpha)^2$, and so on. Together, the gradient moves the weights by
+
+$$
+\varepsilon\, \hat{g}\, \big(1 + (1 - \alpha) + (1 - \alpha)^2 + \dots\big) = \frac{\varepsilon}{\alpha}\, \hat{g} .
+$$
+
+In SGLD, it is $\tfrac{\varepsilon'}{2}\, \hat{g}$. So SGHMC moves about as fast as SGLD with the step size
+
+$$
+\varepsilon' = \frac{2 \varepsilon}{\alpha} .
+$$
+
+Now look at the error from the batches. The gradient adds noise with the variance $\varepsilon^2 \operatorname{Var}(\hat{g})$ to the wanted $2 \alpha \varepsilon$. The share is
+
+$$
+\frac{\varepsilon^2 \operatorname{Var}(\hat{g})}{2 \alpha \varepsilon} = \frac{\varepsilon}{2 \alpha} \operatorname{Var}(\hat{g}) = \tfrac{1}{4}\, \varepsilon' \operatorname{Var}(\hat{g}) .
+$$
+
+This is **exactly the same** as for SGLD with the step size $\varepsilon'$. So momentum does not make the noise of the batches harmless, as one sometimes reads. At the same speed, both have the same error from it.
+
+Where is the advantage, then? The **other** error, from the size of the steps, is much smaller. So SGHMC stays stable at speeds at which SGLD already explodes. This helps if the batches are large, or if the posterior is narrow in some directions.
+
+## An example
+
+We use the same network and the same data [as before](/lapkernel/advanced/examples/sgld/#an-example). Only one line in the sampler file changes:
+
+```lapsampler
+rest : ./noisy_momentum.lapkernel(eps = 0.00001, alpha = 0.1);
+```
+
+Here are the standard deviations of the curve at two places, one with data and one in the gap, and the effective sample size in the gap. All runs have 3.2 million steps:
+
+| | Same speed as SGLD with | At $x = 1$ (data) | At $x = 0$ (gap) | ESS in the gap |
+| --- | --- | --- | --- | --- |
+| NUTS (exact) | | 0.027 | 0.438 | |
+| SGLD, `eps = 0.00001` | 0.00001 | 0.031 | 0.445 | 40 |
+| SGLD, `eps = 0.0001` | 0.0001 | failed | failed | |
+| SGHMC, `eps = 0.000001`, `alpha = 0.05` | 0.00004 | 0.040 | 0.426 | 59 |
+| SGHMC, `eps = 0.00001`, `alpha = 0.1` | 0.0002 | 0.067 | 0.382 | 407 |
+
+You can see both sides:
+
+- The last run is **20 times as fast** as our SGLD. SGLD fails at half of this speed. And its effective sample size is 10 times better.
+- But it is also **less exact**. At places with data, the uncertainty is more than twice as large as it should be.
+
+So the choice is always between speed and accuracy. For this small network, NUTS is [still better](/lapkernel/advanced/examples/sgld/#is-it-right). But if you need a rough picture of a large model, the last line is attractive. If the numbers must be right, take smaller steps.
+
+## Choosing the two settings
+
+**`alpha`, the friction.** Values between 0.01 and 0.1 are common. With 1, nothing is kept, and you get SGLD. With a very small value, the ball rolls back and forth for a long time, and the noise of the batches has more time to add up.
+
+**`eps`.** Decide which speed $\varepsilon'$ you want, and use $\varepsilon = \alpha\, \varepsilon' / 2$. If you change `alpha`, change `eps` too. Otherwise you change the speed at the same time.
+
+If you have trained the same network before, you already have a good start. Training with momentum has the same form, and the usual *learning rate* (for the average over the observations) corresponds to $\varepsilon \cdot N$.
+
+## The built-in `sghmc`
+
+The version that comes with Laplace finds its own scales and step size:
+
+```lapsampler
+rest : sghmc(noise = 0.1, friction = 1);
+```
+
+In a logistic regression, it worked well, like `sgld`. But **it fails for neural networks** at the moment, for [the same reason](/lapkernel/advanced/examples/sgld/#the-built-in-sgld). Use the kernel from this page there.
+
+## When to use it
+
+- **Bayesian neural networks**, especially if you already know good settings from training.
+- **If SGLD is too slow**, and you have to make its steps tiny to keep it stable.
+
+For normal statistical models, everything from the page about [SGLD](/lapkernel/advanced/examples/sgld/#when-to-use-it) applies: NUTS is exact, and usually faster.
+
+## A little history
+
+Paul Langevin described the movement with friction and noise in 1908. He wanted to explain why tiny particles in water never stop trembling, the so-called *Brownian motion*.
+
+More than 100 years later, in 2014, Tianqi Chen, Emily Fox and Carlos Guestrin asked whether HMC could work with batches. They showed that the simple way fails, as described above, and that friction repairs it. They also pointed out how close the result is to training with momentum, which was used for every large network at that time. Tianqi Chen later became known
+for XGBoost, one of the most used programs in machine learning.
+
+Not everyone was convinced. In 2015, Michael Betancourt argued that batches destroy exactly what makes HMC so strong: its long and precise paths. Our calculation above points in the same direction. So think of SGHMC as a better SGLD, and not as a cheap HMC.
+
+## Further reading
+
+- T. Chen, E. B. Fox and C. Guestrin (2014). *Stochastic Gradient Hamiltonian Monte Carlo.* International Conference on Machine Learning.
+- M. Betancourt (2015). *The Fundamental Incompatibility of Scalable Hamiltonian Monte Carlo and Naive Data Subsampling.* International Conference on Machine Learning.
+- Y.-A. Ma, T. Chen and E. B. Fox (2015). *A Complete Recipe for Stochastic Gradient MCMC.* Advances in Neural Information Processing Systems 28. One theory for all methods of this kind.

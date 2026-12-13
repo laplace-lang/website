@@ -1,0 +1,207 @@
+---
+title: "Noise and back again: diffusion"
+description: "A kernel that jumps between peaks with the idea behind modern image generators."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Programs that create pictures from a text often use a **diffusion model**. The idea is surprising: take a picture, and add noise, again and again, until nothing is left but noise. Then learn to go **backwards**, and remove the noise step by step. If you start with pure noise and go backwards, you get a new picture.
+
+The kernel on this page does this with the position of a chain. It is the newest idea in this group, from 2026.
+
+<Aside type="caution" title="Advanced">
+This is the most difficult kernel on this website. Read about [populations](/lapkernel/advanced/population/) first.
+</Aside>
+
+## The idea
+
+Imagine two peaks that are far apart. A normal chain cannot get from one to the other.
+
+1. **Up.** Add a lot of noise to the current position. Now it is so blurred that nobody can tell from which peak it came.
+2. **Down.** Remove the noise again, step by step. In each step, ask: *"Which clean point could be behind this noisy one?"* The answer may well be at the **other peak**.
+3. **Accept or reject.** So that the result is exact.
+
+To remove the noise, we must know what "clean" points look like. A picture generator has a large neural network for this. Our kernel uses the **archive** of the population: earlier positions of all members. The best guess is an average of these points, in which those close to the noisy point count more.
+
+## The code
+
+```lapkernel title="diffusion.lapkernel"
+kernel diffusion uses population {
+  functions {
+    // the best guess for the clean point behind the noisy point y
+    vector clean(vector y, real sigma, vector s) {
+      vector[n_shared_archive] w;
+      for (i in 1:n_shared_archive) {
+        w[i] = -0.5 * dot_self((y - col(shared_archive, i)) ./ s) / sigma^2;
+      }
+      return shared_archive * softmax(w);
+    }
+
+    // center of the step from noise level b back to the smaller level a
+    vector center(vector y, real a, real b, vector s) {
+      real keep = a^2 / b^2;
+      return keep * y + (1 - keep) * clean(y, b, s);
+    }
+  }
+  tuning {
+    real<lower=0> low = 0.05;
+    real<lower=0> high = 3;
+    int<lower=1> levels = 8;
+  }
+  step {
+    // the size of each parameter in the archive, and the noise levels
+    vector[dim] s;
+    for (i in 1:dim) {
+      s[i] = sd(row(shared_archive, i));
+    }
+    vector[levels + 1] sigma;
+    for (k in 0:levels) {
+      sigma[k + 1] = low * (high / low)^(1.0 * k / levels);
+    }
+
+    // 1. up: add more and more noise
+    matrix[dim, levels + 1] up;
+    up = set_col(up, 1, q);
+    real c = 0;
+    for (k in 1:levels) {
+      vector[dim] noise = sqrt(sigma[k + 1]^2 - sigma[k]^2) * s;
+      up = set_col(up, k + 1, normal_rng(col(up, k), noise));
+      c -= normal_lpdf(col(up, k + 1) | col(up, k), noise);
+    }
+
+    // 2. down: remove the noise again, on a new way
+    vector[dim] y = col(up, levels + 1);
+    for (j in 1:levels) {
+      int k = levels + 1 - j;
+      real a = sigma[k];
+      real b = sigma[k + 1];
+      vector[dim] noise = sqrt(b^2 - a^2) * s;
+      vector[dim] noise_down = a / b * noise;
+
+      // the new way
+      vector[dim] middle = center(y, a, b, s);
+      vector[dim] y_next = normal_rng(middle, noise_down);
+      c -= normal_lpdf(y_next | middle, noise_down);
+      c += normal_lpdf(y | y_next, noise);
+
+      // how likely would the old way have been?
+      c += normal_lpdf(col(up, k) | center(col(up, k + 1), a, b, s), noise_down);
+      y = y_next;
+    }
+
+    // 3. accept or reject
+    propose(y, c);
+  }
+}
+```
+
+```lapsampler title="jumps.lapsampler" {3}
+sampler jumps {
+  kernel {
+    rest : seq(./diffusion.lapkernel, repeat(3, adapt(mala())));
+  }
+  population {
+    size = 16;
+    shared_archive {
+      initial = 100;
+      thin = 50;
+      max = 300;
+    }
+  }
+}
+```
+
+**Always combine it with a normal kernel**, as here with `mala`. The diffusion makes the far jumps, and can only lead to places near the archive. `mala` explores the surroundings.
+
+### Piece by piece
+
+**The noise levels.** `sigma` is a list of standard deviations, from `low` (almost no noise) to `high` (a lot). Each is larger than the one before by the same factor. They are measured in units of `s`, the spread of each parameter in the archive.
+
+**1. Up.** The columns of `up` are the positions: the first is `q`, and each following one has more noise. To get from the level $\sigma_k$ to $\sigma_{k+1}$, we add noise with the variance $\sigma_{k+1}^2 - \sigma_k^2$, because variances add up.
+
+**2. Down.** We start at the noisy end, and go back level by level. `center` is the place where we expect the next point.
+
+**The function `clean`.** For each point $z_i$ of the archive, it asks: "How likely is it that $y$ is $z_i$ plus noise?" The logarithm of this is $-\tfrac{1}{2} \lVert y - z_i \rVert^2 / \sigma^2$. `softmax` turns these values into weights that add up to 1. And `shared_archive * ...` is the weighted average.
+
+**The function `center`.** It goes part of the way from the noisy point to the clean guess. How far? If $y = x + \text{noise}$, the best guess for the level in between is
+
+$$
+\frac{\sigma_a^2}{\sigma_b^2}\, y + \left(1 - \frac{\sigma_a^2}{\sigma_b^2}\right) \hat{z} .
+$$
+
+**The correction `c`.** It collects the logarithm of many densities: for each small step, one for the way up, and one for the way down. And both for the new path *and* for the old one.
+
+## Why this gives the right answer
+
+We look at the **whole path**, and not only at its ends. Let $x_0 = q, x_1, \dots, x_T$ be the way up. It has the density
+
+$$
+F(x) = \prod_{k=1}^{T} g(x_k \mid x_{k-1}) .
+$$
+
+Imagine that the state of our chain is the whole path, with the density $\pi(x_0)\, F(x)$. If we only look at $x_0$, it has the distribution $\pi$, which is what we want. Drawing a new way up is a correct step in this larger world, since we draw from its exact distribution, given $x_0$.
+
+Then we suggest a new path $\hat{x}$. It has the same noisy end $x_T$, and the rest is drawn with the density
+
+$$
+R(\hat{x}) = \prod_{k=1}^{T} r(\hat{x}_{k-1} \mid \hat{x}_k) .
+$$
+
+Now we use the normal Metropolis–Hastings rule for paths:
+
+$$
+\alpha = \min\!\left(1,\; \frac{\pi(\hat{x}_0)\, F(\hat{x})\; R(x)}{\pi(x_0)\, F(x)\; R(\hat{x})}\right) .
+$$
+
+The archive must not change while we do this, so the proof is for the time after warmup, when it is frozen. The quotient of $\pi$ is added by `propose`. The rest is `c`. $\square$
+
+Look at what the proof does **not** need: that the guess `clean` is good. A bad guess only leads to more rejected steps.
+
+## How good is it?
+
+We used 5 parameters with two peaks, at 5 and −5 in all of them. 70% of the draws should be at the upper peak. With 4 populations and 19,200 draws:
+
+| | Draws at the upper peak | Jumps between the peaks |
+| --- | --- | --- |
+| `mala` alone | 54.7%, only because of where the chains started | 0 |
+| With diffusion | 70.2% | 230, so 1.2% of all steps |
+
+For comparison, [`evolve`](/lapkernel/combine/population/#the-kernel) jumps in 0.3% of its steps. So the diffusion jumps more often, but each step is far more work: 8 levels, and for each of them all points of the archive.
+
+### A warning about the archive
+
+We also tried `thin = 10` instead of 50. Nothing else was changed. The result was wrong:
+
+| `thin` | Draws at the upper peak |
+| --- | --- |
+| 50 | 70.2% |
+| 10 | **99.7%** |
+
+What happened? The archive can hold 300 points. With `thin = 10`, it is full after a short time, and the oldest points are removed. So it always contains only the last part of warmup. If, by chance, few members are at the lower peak for a while, this peak disappears from the archive. From then on, nobody finds the way there. And after warmup, the archive is frozen.
+
+So choose `max` and `thin` so that the archive covers the **whole warmup**. It gets one point from each member after every `thin` steps. With 16 members and 1,000 warmup steps, these are $16 \cdot 1000 / \text{thin}$ points. For `thin = 50`, this is 320.
+
+As for all populations, start the members far apart, with `--init 8` for example.
+
+## When to use it
+
+- **Several separate peaks**, which are found by at least some members during warmup.
+- **As one part of a combination**, together with a good local kernel.
+- **If the peaks have complicated shapes**, so that a simple jump from one to the other does not fit.
+
+It is slow in LapKernel, because it calculates a lot in each step. If `evolve` finds your peaks, it is simpler.
+
+## A little history
+
+Physicists have described for more than a century how a drop of ink spreads in water. Going backwards seems impossible. But mathematically, it is possible, if you know the density at each time. Brian Anderson, an Australian engineer, proved this in 1982.
+
+In 2015, Jascha Sohl-Dickstein and others used it for the first time to generate pictures with a neural network. Five years later, the quality had become so good that it changed the whole field. Today's image generators are based on it.
+
+It is a natural idea to use this for sampling from a posterior, too. The difficulty is that a neural network is never exact. In 2026, Mitch Hill showed that a Metropolis–Hastings step over the whole path makes the result exact, however good the network is. He calls the combination with `mala` *Denoising Diffusion Monte Carlo*. Our version uses the archive instead of a
+trained network.
+
+## Further reading
+
+- M. Hill (2026). *Exact Global MCMC with Denoising Diffusion.* [arXiv:2609.00279](https://arxiv.org/abs/2609.00279).
+- J. Ho, A. Jain and P. Abbeel (2020). *Denoising Diffusion Probabilistic Models.* Advances in Neural Information Processing Systems 33.
+- B. D. O. Anderson (1982). *Reverse-Time Diffusion Equation Models.* Stochastic Processes and Their Applications 12(3).

@@ -1,0 +1,143 @@
+---
+title: "A second path: delayed rejection HMC"
+description: "HMC that tries again with smaller steps when a path is rejected."
+---
+
+HMC follows a path with a fixed step size. If the steps are too large for the place where the chain is, the path flies away and is rejected. All of its gradients were for nothing.
+
+In [A second chance](/lapkernel/write/examples/second-chance/), a random walk got a second try after a rejection. This kernel does the same for HMC: if the path fails, it follows **the same path again, more carefully**.
+
+## The idea
+
+1. Give the chain a push, and follow a path with **large** steps. If it is accepted, go there.
+2. If not, go back to the start. Use the **same push** again, with steps that are 5 times smaller, and 5 times as many. So the path has the same length, but it is followed more exactly.
+3. Accept or reject this second path, with a special correction.
+
+As with the random walk, the correction must consider *why* we are at the second try: because the first one was rejected. So we have to ask what the first try **would have done from the other end**.
+
+This question needs a path of its own. It starts at the new point, with the push turned around, and large steps. We never go there. It is only calculated to know its probability, so it is called a **ghost**.
+
+## The code
+
+```lapkernel title="second_path.lapkernel"
+kernel careful_second_path {
+  functions {
+    real energy(real lp_x, vector p, vector m) {
+      return -lp_x + 0.5 * sum(m .* square(p));
+    }
+  }
+  tuning {
+    real<lower=0> eps = 0.5;
+    int<lower=1> steps = 10;
+    int<lower=2> shrink = 5;
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    int n = discrete_range_rng(1, 2 * steps - 1);
+    vector[dim] p = std_normal_rng(dim) ./ sqrt(m);
+    real h0 = energy(lp, p, m);
+
+    // 1. the first path: large steps
+    (vector[dim] q1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(q, p, eps, n, m);
+    real log_a1 = fmin(0, h0 - energy(lp1, p1, m));
+    if (is_nan(log_a1)) {
+      log_a1 = negative_infinity();
+    }
+
+    if (log(uniform_rng(0, 1)) < log_a1) {
+      move(q1);
+    } else {
+      // 2. the second path: same start, same push, same length, but smaller steps
+      (vector[dim] q2, vector[dim] p2, real lp2, vector[dim] g2)
+        = leapfrog(q, p, eps / shrink, n * shrink, m);
+      real h2 = energy(lp2, p2, m);
+
+      // 3. the ghost: the first path, as it would look from the other end
+      (vector[dim] q3, vector[dim] p3, real lp3, vector[dim] g3) = leapfrog(q2, -p2, eps, n, m);
+      real log_a3 = fmin(0, h2 - energy(lp3, p3, m));
+      if (is_nan(log_a3)) {
+        log_a3 = negative_infinity();
+      }
+
+      real log_a2 = h0 - h2 + log1m_exp(log_a3) - log1m_exp(log_a1);
+      if (log(uniform_rng(0, 1)) < log_a2) {
+        move(q2);
+      } else {
+        move(q);
+      }
+    }
+  }
+}
+```
+
+### Piece by piece
+
+**`energy`.** This is the energy $H$ from the page about [`leapfrog`](/lapkernel/write/leapfrog/#the-idea). We need it four times, so it is a function.
+
+**The number of steps `n`** is random, as in the [better version of HMC](/lapkernel/write/leapfrog/#a-better-version). It is drawn once, and is the same for all three paths.
+
+**1. The first path.** This is normal HMC, with our own decision. If a path flies away very far, its energy can be `NaN`. Then we say that its probability is 0, so the logarithm is $-\infty$.
+
+**2. The second path.** It starts from the same `q` with the same `p`. Only the steps are different: `eps / shrink`, and `n * shrink` of them.
+
+**3. The ghost.** It starts at the end of the second path, with `-p2`, so it looks back. `log_a3` is the probability that this path would be accepted.
+
+**The decision.** `log1m_exp(a)` is $\log(1 - e^a)$, the logarithm of the probability to be **rejected**. So `log_a2` compares the energies, and the two probabilities of a rejected first try.
+
+## Why this gives the right answer
+
+Let $z = (q, p)$ be position and momentum together. The first path, with the momentum turned around at the end, is a function $F_1$. The second one is $F_2$. Both have the two properties that we know from [HMC](/lapkernel/write/leapfrog/#where-the-correction-comes-from): doing them twice leads back to the start, and they keep volumes.
+
+The flow from $z$ to $z_2 = F_2(z)$ is
+
+$$
+e^{-H(z)}\, \big(1 - \alpha_1(z)\big)\, \alpha_2(z) .
+$$
+
+To come back, we start at $z_2$. There, the first try leads to $F_1(z_2)$. This is the ghost. It must be rejected, and then $F_2(z_2) = z$ is accepted:
+
+$$
+e^{-H(z_2)}\, \big(1 - \alpha_1(z_2)\big)\, \alpha_2(z_2) .
+$$
+
+Both are equal, if we choose
+
+$$
+\alpha_2(z) = \min\!\left(1,\; \frac{e^{-H(z_2)}\, \big(1 - \alpha_1(z_2)\big)}{e^{-H(z)}\, \big(1 - \alpha_1(z)\big)}\right) .
+$$
+
+This is `log_a2` in the code. $\square$
+
+## How good is it?
+
+We used 10 independent standard normal parameters, with fixed step sizes and 80,000 draws. The built-in `hmc` does the same without a second try:
+
+| `eps` | `hmc`: ESS | Second path: ESS | `hmc`: per 1,000 gradients | Second path: per 1,000 gradients |
+| --- | --- | --- | --- | --- |
+| 0.5 | 83,790 | 80,442 | **105** | 78 |
+| 1 | 52,818 | 58,626 | **66** | 33 |
+| 1.5 | 22,864 | 62,330 | **29** | 17 |
+| 2 | 28 | 73,504 | 0.03 | **13** |
+
+Two things are worth noting:
+
+- **It is a safety net.** At 2, HMC does not work at all. The kernel with the second path still gives good results.
+- **The net has its price.** If the first path fails, the step costs about 7 times as much as a normal one: 5 times for the small steps, and once more for the ghost. So if HMC works, it is more efficient.
+
+We also tried it on the [funnel](/lapkernel/advanced/curvature/#why-this-can-help), where we hoped for an advantage. There was none: with `eps = 0.5`, only 0.6% of the draws were in the narrow part, instead of 2.28%. Steps that are 5 times smaller are still too large there. A third or fourth try would be needed, or a kernel that [chooses its steps on the way](/lapkernel/advanced/examples/careful-steps/).
+
+## When to use it
+
+- **If HMC works in most places, but sometimes gets stuck** where the posterior is narrow.
+- **If a good step size is hard to find**, for example because the chains find very different ones during warmup.
+
+If the rejections are rare, or are everywhere, another solution is better.
+
+## A little history
+
+[Delayed rejection](/lapkernel/write/examples/second-chance/#a-little-history) is from 1999, and HMC from 1987. In 2021, Chirag Modi, Alex Barnett and Bob Carpenter combined the two, with smaller steps of the same total length in each new try. Carpenter is one of the creators of Stan. They were looking for an answer to the well-known problem that some hierarchical models have very different scales in different places. Their work led to other methods with the same goal. One of them is WALNUTS, which is on the [next page](/lapkernel/advanced/examples/careful-steps/).
+
+## Further reading
+
+- C. Modi, A. Barnett and B. Carpenter (2024). *Delayed Rejection Hamiltonian Monte Carlo for Sampling Multiscale Distributions.* Bayesian Analysis 19(3).
+- J. Sohl-Dickstein, M. Mudigonda and M. R. DeWeese (2014). *Hamiltonian Monte Carlo Without Detailed Balance.* International Conference on Machine Learning. A related idea: if a path fails, go further.

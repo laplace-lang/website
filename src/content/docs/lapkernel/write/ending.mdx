@@ -3,6 +3,189 @@ title: "Ending a step: propose and move"
 description: "How a step decides where to go next."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["propose and its correction", "move", "Which of the two you need"]} />
+Every step ends with one of two words:
+
+| | `propose(q_new, c)` | `move(q_new)` |
+| --- | --- | --- |
+| In words | "I suggest this point. Please decide." | "Go there." |
+| What happens | Laplace accepts or rejects | The chain always goes there |
+| What you have to get right | The correction `c` | Everything |
+
+**If you are not sure, use `propose`.** Then Laplace guarantees the correct result, as long as `c` is right. This page is mostly about how to find `c`.
+
+## `propose`
+
+```lapkernel
+propose(q_new, c);
+```
+
+Laplace accepts the new point with probability
+
+$$
+\alpha = \min\!\big(1,\; e^{\,\ell(q') - \ell(q) + c}\big), \qquad
+c = \log g(q \mid q') - \log g(q' \mid q) .
+$$
+
+In the code, $q$ is `q` and $q'$ is `q_new`. $g(q' \mid q)$ is the density of suggesting $q'$ if we are at $q$. So:
+
+> **c = log density of the way back − log density of the way there**
+
+You do not calculate $\ell(q') - \ell(q)$ yourself. Laplace does this part. If the new point is impossible (its density is zero, or it contains `NaN`), it is always rejected.
+
+### When the correction is 0
+
+If the way back is always as likely as the way there, then `c` is 0. This is true whenever the random part is **symmetric** and **does not depend on where you are**:
+
+```lapkernel
+propose(q + eps * std_normal_rng(dim), 0);       // c = 0
+propose(q + eps * uniform_rng(-1, 1), 0);        // c = 0, for one parameter
+```
+
+There is a simple test. Ask yourself: *"If I were at the new point, would I get back here with the same probability?"*
+
+### When the correction is not 0
+
+Here is a kernel where the answer is no. It first goes half of the way towards 0, and then adds a random number:
+
+$$
+q' = 0.5\, q + 2 z, \qquad z \sim \mathcal{N}(0, 1) .
+$$
+
+Suppose that we are at 6. Then the suggestions are around 3. So it is easy to get from 6 to 3. But from 3, the suggestions are around 1.5, so getting back to 6 is much harder. The way there and the way back are not equally likely.
+
+To find `c`, we follow a recipe with three steps.
+
+**1. Write down the density of the way there.** $q'$ is normal with mean $0.5\,q$ and standard deviation 2:
+
+$$
+g(q' \mid q) = \mathcal{N}(q' \mid 0.5\, q,\; 2) .
+$$
+
+**2. Exchange $q$ and $q'$.** This is the way back:
+
+$$
+g(q \mid q') = \mathcal{N}(q \mid 0.5\, q',\; 2) .
+$$
+
+**3. Subtract the logarithms**, the way back minus the way there. In code:
+
+```lapkernel title="shrink.lapkernel" {5-7}
+kernel shrink {
+  step {
+    vector[dim] q_new = 0.5 * q + 2 * std_normal_rng(dim);
+
+    real there = normal_lpdf(q_new | 0.5 * q, 2);
+    real back  = normal_lpdf(q | 0.5 * q_new, 2);
+    propose(q_new, back - there);
+  }
+}
+```
+
+`normal_lpdf` is the same function as in Stan. For vectors, it adds up the values of all elements.
+
+### Two typical mistakes
+
+We ran this kernel on `x ~ normal(3, 2)`, in three versions:
+
+| | Mean | Standard deviation | R-hat |
+| --- | --- | --- | --- |
+| `propose(q_new, back - there)` | 2.97 | 2.03 | 1.00 |
+| `propose(q_new, 0)` | 1.68 | 1.53 | 1.00 |
+| `propose(q_new, there - back)` | 1.17 | 1.28 | 1.00 |
+| Correct | 3 | 2 | |
+
+If you forget the correction, the result is drawn towards 0. If you swap the two parts, it is even worse. **In both cases, R-hat is perfect**, and the kernel passes `laplace sampler check`.
+
+<Aside type="caution">
+These are the most common mistakes in a kernel, and nothing in a normal run shows them. So always [test a kernel](/lapkernel/share/testing/) on models with known answers.
+</Aside>
+
+## `move`
+
+```lapkernel
+move(q_new);
+```
+
+The chain goes to this point, without any question. If you use it, the step itself has to keep the posterior unchanged:
+
+$$
+\int \pi(q)\, K(q, q')\, dq = \pi(q') .
+$$
+
+There are three typical cases.
+
+**1. You make the decision yourself.** This is how you would write `propose` by hand:
+
+```lapkernel title="by_hand.lapkernel"
+kernel by_hand {
+  step {
+    vector[dim] q_new = q + std_normal_rng(dim);
+    real log_alpha = log_density(q_new) - lp;
+
+    if (log(uniform_rng(0, 1)) < log_alpha) {
+      move(q_new);
+    } else {
+      move(q);
+    }
+  }
+}
+```
+
+Let us look at the condition. `uniform_rng(0, 1)` gives a random number $u$ between 0 and 1. It is smaller than $\alpha$ with probability exactly $\alpha$. So "accept if $u < \alpha$" accepts with the right probability. On the log scale, this becomes
+$\log u < \log \alpha$.
+
+And if we reject, we write `move(q)`: stay here. With the same seed, this kernel gives exactly the same draws as `walk.lapkernel` from [Your first kernel](/lapkernel/write/first/#version-3-ask-the-model).
+
+For a simple case like this, `propose` is shorter and safer. You need your own decision if the rule is a different one, for example if a rejected point gets a second chance.
+
+**2. You draw directly from the correct distribution.** If you know it, no test is needed. An example is in [The ideas behind it](/lapkernel/ideas/#moving-without-a-question-move).
+
+**3. The method is built so that it never rejects.** The best known one is slice sampling, which we will see in [More examples](/lapkernel/write/examples/).
+
+If you `move` to an impossible point, the run stops:
+
+```
+error: chain 1: broken.lapkernel: move() to a point where the log density is -inf
+```
+
+## The rules
+
+**A step ends exactly once.** Laplace checks every possible way through your code. With `if`, each branch needs its own ending:
+
+```lapkernel
+if (log(uniform_rng(0, 1)) < log_alpha) {
+  move(q_new);
+}
+// What happens otherwise?
+```
+
+```
+by_hand.lapkernel:2:8: some path through step { } ends without propose()/move()
+```
+
+**Nothing comes after it.** `propose` and `move` are the last thing that a step does.
+
+**Not in a loop.** If you search for a point in a loop, save it in a variable, and end the step after the loop:
+
+```lapkernel
+vector[dim] q_new = q;
+for (i in 1:dim) {
+  q_new[i] += std_normal_rng();
+}
+propose(q_new, 0);
+```
+
+You may use `propose` in one branch and `move` in another.
+
+## Which one do I need?
+
+| Your step | End it with |
+| --- | --- |
+| Suggests a point with a symmetric random number | `propose(q_new, 0)` |
+| Suggests a point in any other way | `propose(q_new, back - there)` |
+| Makes its own decision | `move(q_new)` or `move(q)` |
+| Draws directly from the correct distribution | `move(q_new)` |
+
+With these three pages, you know enough to write a working kernel. Next, we look at its [settings](/lapkernel/write/tuning/).

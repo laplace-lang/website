@@ -3,6 +3,157 @@ title: "Where the chain is: q, lp, grad, dim"
 description: "The words that describe the current point."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["q: the current position", "lp: how good it is", "grad: which way is uphill", "dim: how many parameters", "Looking at another point: log_density and log_density_grad"]} />
+At the beginning of each step, Laplace gives you four values. They tell you everything about the place where the chain is.
+
+| Word | Type | Meaning |
+| --- | --- | --- |
+| `q` | `vector[dim]` | The current position |
+| `dim` | `int` | How many numbers are in `q` |
+| `lp` | `real` | How plausible this position is |
+| `grad` | `vector[dim]` | In which direction it gets more plausible |
+
+You do not declare them. They are simply there. And you cannot change them: the only way to change the position is to end the step.
+
+## An example with numbers
+
+We use the model `x ~ normal(3, 2)` again. Its log density and gradient are easy to calculate by hand:
+
+$$
+\ell(x) = -\frac{(x - 3)^2}{2 \cdot 2^2}, \qquad
+\ell'(x) = \frac{3 - x}{2^2} .
+$$
+
+(As in Stan, constants that do not depend on $x$ are left out.) So at different places, your kernel would see these values:
+
+| `q` | `lp` | `grad` | |
+| --- | --- | --- | --- |
+| −1 | −2 | 1 | Far on the left. Strongly uphill to the right. |
+| 1 | −0.5 | 0.5 | Closer, and less steep |
+| 3 | 0 | 0 | At the top, where it is flat |
+| 7 | −2 | −1 | Far on the right. Uphill is to the left. |
+
+## `q`: the position
+
+`q` contains the values of all parameters that this kernel moves, one after the other. For a model with
+
+```stan
+parameters {
+  real mu;
+  real<lower=0> sigma;
+  vector[3] beta;
+}
+```
+
+`q` has five elements, in the same order as in the model:
+
+| | `q[1]` | `q[2]` | `q[3]` | `q[4]` | `q[5]` |
+| --- | --- | --- | --- | --- | --- |
+| Contains | `mu` | $\log$ `sigma` | `beta[1]` | `beta[2]` | `beta[3]` |
+
+Two things to remember:
+
+- **The names are gone.** A kernel does not know which element is `mu`. This is on purpose, because a kernel has to work with every model.
+- **Parameters with limits are transformed.** `q[2]` is the logarithm of `sigma`, so it may be any number. You can add whatever you like to it, and `sigma` stays positive. See [Parameters with limits](/lapkernel/ideas/#parameters-with-limits).
+
+If you only want to change some elements, make a copy first, because `q` itself cannot be changed:
+
+```lapkernel title="one_at_a_time.lapkernel"
+kernel one_at_a_time {
+  step {
+    int i = discrete_range_rng(1, dim);
+    vector[dim] q_new = q;
+    q_new[i] = q[i] + std_normal_rng();
+    propose(q_new, 0);
+  }
+}
+```
+
+> "Choose one parameter at random. Copy the position. Add a random number to this one parameter. Suggest the result."
+
+`discrete_range_rng(1, dim)` gives a random whole number from 1 to `dim`.
+
+## `dim`: how many
+
+You need `dim` mostly in declarations (`vector[dim]`), for random numbers (`std_normal_rng(dim)`) and in loops (`for (i in 1:dim)`).
+
+If your kernel is used for a [block](/lapkernel/combine/blocks/), `dim` is the size of the block, not of the whole model. The same holds for `q` and `grad`.
+
+<Aside type="caution" title="Do not forget dim">
+`std_normal_rng(dim)` gives one random number **for each** parameter. `std_normal_rng()` gives **a single one**. In this line, the difference is easy to miss:
+
+```lapkernel
+vector[dim] q_new = q + std_normal_rng();      // wrong
+vector[dim] q_new = q + std_normal_rng(dim);   // right
+```
+
+The first line adds the same number to all parameters. So they always move together, and the distance between them never changes. Laplace accepts it, but the results are wrong for every model with more than one parameter.
+</Aside>
+
+## `lp`: how plausible
+
+`lp` is $\ell(q)$, the logarithm of the posterior density at the current position, up to a constant. A larger value means a more plausible point.
+
+The value alone says nothing. Is −2 good or bad? This depends on the model. **Only differences have a meaning.** If `lp` is 1 higher at another point, then the density there is $e^1 \approx 2.7$ times as high.
+
+You do not need `lp` in a kernel that ends with `propose`, because Laplace makes the comparison itself.
+
+## `grad`: which way is up
+
+`grad` is the gradient $\nabla \ell(q)$, with one number for each parameter:
+
+- Its **sign** tells you in which direction to change this parameter, so that the point becomes more plausible.
+- Its **size** tells you how steep it is there.
+
+So a small step from `q` to `q + 0.1 * grad` leads uphill. Kernels such as MALA and HMC use this.
+
+But never only go uphill. A chain that does so ends at the top and stays there, and we want to see the whole posterior. This is why there is always a random part too. And because the gradient makes one direction more likely than the other, you need a
+[correction](/lapkernel/write/ending/#when-the-correction-is-not-0).
+
+## Looking at another point
+
+Sometimes you want to know how plausible a different point is, before you decide. There are two functions for this:
+
+| Function | Result |
+| --- | --- |
+| `log_density(x)` | The log density at `x` |
+| `log_density_grad(x)` | The log density **and** the gradient at `x` |
+
+The first one gives a single number:
+
+```lapkernel
+real lp_new = log_density(q_new);
+```
+
+The second one gives two things at once. Write both variables in brackets on the left side:
+
+```lapkernel
+(real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+```
+
+> "Calculate the log density and the gradient at `q_new`. Call the first one `lp_new`, and the second one `grad_new`."
+
+You can look at as many points as you like. This does not move the chain. If the density is zero at a point, the result is $-\infty$.
+
+## What it costs
+
+In most models, evaluating the density takes almost all of the time. Everything else in a kernel is cheap. So it is good to know what is free:
+
+| What you do | Cost |
+| --- | --- |
+| Use `q`, `dim` or `lp` | Nothing |
+| Use `grad` anywhere in the kernel | One gradient for each new point |
+| `log_density(x)` | One density |
+| `log_density_grad(x)` | One gradient |
+| `propose(q_new, c)` | One density, **or nothing** if you have already evaluated `q_new` |
+
+The last line means that you never pay twice for the same point. Laplace remembers it.
+
+The columns `n_grad__` and `n_logp__` in the [result files](/lapkernel/use/output/#about-the-cost) show how many evaluations each step has used.
+
+## More information about the position
+
+There are a few more words for special kernels: [`metric`](/lapkernel/write/adapt/) for the scale that warmup has learned,
+[`log_density_hessian`](/lapkernel/advanced/curvature/) for second derivatives, and [`others`](/lapkernel/advanced/population/) for the other chains of a population.
+[All the words on one page](/lapkernel/words/) lists them.

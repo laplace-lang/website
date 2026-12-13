@@ -141,6 +141,7 @@ export default defineConfig({
 								'lapkernel/write/adapt',
 								'lapkernel/write/language',
 								'lapkernel/write/leapfrog',
+								'lapkernel/write/examples',
 							],
 						},
 						{

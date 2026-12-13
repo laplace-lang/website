@@ -1,8 +1,330 @@
 ---
 title: "The ideas behind it"
-description: "How a sampler moves, in plain words, before any code."
+description: "How one step of a sampler works, why it gives the right answer, and how this becomes code."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
+import StepSizes from '../../../components/StepSizes.astro';
 
-<Draft planned={["What one step of a sampler is", "What a kernel is: the rule for one step", "Two small languages: .lapsampler says which kernel moves what, .lapkernel says how it moves", "Warmup and sampling", "The unconstrained scale"]} />
+[Why custom samplers](/lapkernel/why/) explained what a sampler has to do: take random steps that keep
+the posterior $\pi$ unchanged, and that can get everywhere. This page shows how to build such a step.
+
+There is one central idea, about 70 years old: **suggest a new point, then accept or reject it.** Almost
+everything in LapKernel is built on it.
+
+## Suggest, then accept or reject
+
+We are at the point $q$. One step has two parts:
+
+1. **Suggest.** Draw a new point $q'$ at random. Write $g(q' \mid q)$ for the probability density of
+   suggesting $q'$ when we are at $q$.
+2. **Accept or reject.** Go to $q'$ with probability
+
+$$
+\alpha(q, q') = \min\!\left(1,\; \frac{\pi(q')\, g(q \mid q')}{\pi(q)\, g(q' \mid q)}\right).
+$$
+
+If the point is rejected, we stay at $q$. This still counts as a step, and $q$ is saved again.
+
+This is the **Metropolis–Hastings** rule. It has two parts that are worth a closer look:
+
+- $\pi(q') / \pi(q)$ compares the two points. A better point is more likely to be accepted. The unknown
+  constant $Z$ appears on both sides, so it cancels. That is why we never need it.
+- $g(q \mid q') / g(q' \mid q)$ is the **correction**. It makes up for suggestions that are easier in one
+  direction than in the other.
+
+### Why it works
+
+We want to show that $\pi$ stays unchanged. Look at two different points $q$ and $q'$. The probability
+flow from $q$ to $q'$ is the probability of being at $q$, times the probability of suggesting $q'$, times the
+probability of accepting it:
+
+$$
+\pi(q)\, g(q' \mid q)\, \alpha(q, q') = \min\!\big(\pi(q)\, g(q' \mid q),\; \pi(q')\, g(q \mid q')\big).
+$$
+
+The right side stays the same when we exchange $q$ and $q'$. So the flow from $q$ to $q'$ is exactly as large as
+the flow back:
+
+$$
+\pi(q)\, K(q, q') = \pi(q')\, K(q', q) .
+$$
+
+This is called **detailed balance**. If every pair of points is in balance, nothing changes overall.
+Formally, we integrate both sides over $q$, and use that the probabilities of all steps from $q'$ add up to 1:
+
+$$
+\int \pi(q)\, K(q, q')\, dq = \pi(q') \int K(q', q)\, dq = \pi(q') .
+$$
+
+That is the property we need: $\pi K = \pi$. $\square$
+
+Notice what we did **not** need: any assumption about $g$. You can suggest points in whatever way you like.
+A bad idea makes the sampler slow, but not wrong, as long as the correction is right. (And as long as the
+steps can still get everywhere.)
+
+## From formula to code
+
+Computers work with logarithms here, because densities can be extremely small. With $\ell(q) = \log \pi(q)$ up to a
+constant, the rule becomes
+
+$$
+\log \alpha = \min\!\big(0,\; \ell(q') - \ell(q) + c\big), \qquad
+c = \log g(q \mid q') - \log g(q' \mid q) .
+$$
+
+In a `.lapkernel` file, this whole rule is one word: **`propose(q_new, c)`**. You say which point you suggest
+and what the correction is. Laplace calculates $\ell(q') - \ell(q)$, draws the random number, and accepts or
+rejects.
+
+### The simplest kernel
+
+Let us suggest a point near the current one, by adding a random number to each parameter:
+
+$$
+q' = q + \varepsilon z, \qquad z \sim \mathcal{N}(0, I) .
+$$
+
+Going from $q$ to $q'$ is as likely as going back, because the normal distribution is symmetric. So
+$g(q' \mid q) = g(q \mid q')$, and the correction is $c = 0$. This is **random-walk Metropolis**, and it is a
+complete kernel:
+
+```lapkernel title="walk.lapkernel"
+kernel walk {
+  tuning {
+    real<lower=0> eps = 1;
+  }
+  step {
+    vector[dim] q_new = q + eps * std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+| In the formula | In the code |
+| --- | --- |
+| $q$, where we are | `q` |
+| $d$, the number of parameters | `dim` |
+| $\varepsilon$, the step size | `eps`, a setting in `tuning` |
+| $z \sim \mathcal{N}(0, I)$ | `std_normal_rng(dim)` |
+| $q'$ | `q_new` |
+| Accept with probability $\alpha$ | `propose(q_new, 0)` |
+
+You can use it like any other sampler:
+
+```sh
+laplace sample model.laplace --sampler walk.lapkernel --set eps=2.4
+```
+
+### A kernel that needs a correction
+
+The random walk does not know where the posterior is high. The gradient $\nabla \ell(q)$ does: it points uphill.
+So we first move a little in that direction, and then add the random part:
+
+$$
+q' = \mu(q) + \varepsilon z, \qquad \mu(q) = q + \tfrac{\varepsilon^2}{2}\, \nabla \ell(q) .
+$$
+
+This is **MALA**, the Metropolis-adjusted Langevin algorithm. It is no longer symmetric: going uphill is easier than
+coming back. The two densities are
+
+$$
+g(q' \mid q) = \mathcal{N}\big(q' \mid \mu(q),\, \varepsilon\big), \qquad
+g(q \mid q') = \mathcal{N}\big(q \mid \mu(q'),\, \varepsilon\big),
+$$
+
+and we need both for the correction:
+
+```lapkernel title="drift.lapkernel" {12-13}
+kernel drift {
+  tuning {
+    real<lower=0> eps = 1;
+  }
+  step {
+    vector[dim] there = q + 0.5 * eps^2 * grad;
+    vector[dim] q_new = there + eps * std_normal_rng(dim);
+
+    (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+    vector[dim] back = q_new + 0.5 * eps^2 * grad_new;
+
+    real c = normal_lpdf(q | back, eps) - normal_lpdf(q_new | there, eps);
+    propose(q_new, c);
+  }
+}
+```
+
+Here `grad` is $\nabla \ell(q)$, the gradient at the current point. `log_density_grad(q_new)` calculates $\ell$ and its
+gradient at the new point.
+
+### What happens if the correction is wrong?
+
+This is the most common mistake in a kernel, and it is hard to see. To show it, we ran the kernel above on a standard
+normal, once as it is and once with `propose(q_new, 0)`:
+
+| | Standard deviation (correct: 1) | R-hat |
+| --- | --- | --- |
+| With the correction | 1.00 | 1.00 |
+| Without it | **0.78** | 1.00 |
+
+Without the correction, the chain is drawn uphill too often, so the result is too narrow by 22%. R-hat does not notice. It
+only checks that the chains agree with each other, and they do: they agree on the wrong answer.
+
+<Aside type="caution">
+This is why every new kernel needs a test against known answers. [Testing a kernel](/lapkernel/share/testing/)
+shows how Laplace does this for you.
+</Aside>
+
+## Moving without a question: `move`
+
+Some steps keep the posterior unchanged without any accepting or rejecting. Such a kernel ends with **`move(q_new)`**
+instead of `propose`. The point is always taken.
+
+Here is a small example for a posterior that is a standard normal:
+
+```lapkernel
+kernel follow {
+  step {
+    move(0.8 * q + 0.6 * std_normal_rng(dim));
+  }
+}
+```
+
+If $q$ is standard normal, then $q' = 0.8\, q + 0.6\, z$ is normal too, with mean 0 and variance
+$0.8^2 + 0.6^2 = 1$. So $q'$ is again standard normal, and $\pi K = \pi$. For any other posterior, the same kernel would
+be wrong.
+
+That is the difference between the two words:
+
+| | `propose(q_new, c)` | `move(q_new)` |
+| --- | --- | --- |
+| What happens | Accepts or rejects | Always goes there |
+| Who makes sure that it is correct? | Laplace, if $c$ is right | **You do** |
+| Typical use | Random walk, MALA, HMC | Exact conditional draws, slice sampling |
+
+If you are not sure which one you need, it is `propose`.
+
+## How large should a step be?
+
+A correct kernel can still be useless. Here is the random walk from above on a standard normal, with three step sizes:
+
+<StepSizes />
+
+- **Too small:** almost every step is accepted, but the chain hardly moves.
+- **Too large:** the suggestions are far away, where the posterior is low. Almost all are rejected, and the chain stays
+  where it is.
+- **In between:** it moves well, although more than half of the suggestions are rejected.
+
+To measure this, we use the **effective sample size**. Draws that follow each other are similar, so $N$ draws are worth
+less than $N$ independent ones. If $\rho_k$ is the correlation between draws that are $k$ steps apart, then
+
+$$
+N_{\text{eff}} = \frac{N}{1 + 2 \sum_{k=1}^{\infty} \rho_k} .
+$$
+
+For the three runs, with 40,000 draws each:
+
+| Step size | Accepted | Effective draws |
+| --- | --- | --- |
+| 0.1 | 97% | 107 |
+| 2.4 | 44% | 9,501 |
+| 50 | 2.5% | 796 |
+
+For this simple case, the share of accepted steps is even known exactly. It is
+$\tfrac{2}{\pi} \arctan(2 / \varepsilon)$, which gives 97%, 44% and 2.5%, as we see in the table.
+
+So **the share of accepted steps tells us if the step size is right**. Theory gives a good target for models with many
+parameters, and it depends on the kernel:
+
+| Kernel | Good share of accepted steps |
+| --- | --- |
+| Random walk (`rwm`) | 0.234 |
+| MALA (`mala`) | 0.574 |
+| HMC (`hmc`) | Usually about 0.8 |
+
+## What warmup learns
+
+Nobody wants to find the step size by hand. This is what **warmup** is for. During this first phase, the kernel may change
+itself. Two things are usually learned.
+
+**The step size.** After each step, compare the acceptance probability $\alpha_n$ with the target $\alpha^*$. If too much is
+accepted, make the steps larger. If too little is accepted, make them smaller:
+
+$$
+\log \varepsilon_{n+1} = \log \varepsilon_n + \gamma_n\, (\alpha_n - \alpha^*) .
+$$
+
+The numbers $\gamma_n$ get smaller over time, so that $\varepsilon$ settles down. Laplace uses a more stable version of this
+idea, called dual averaging, which is the same as in Stan.
+
+**The scale of each parameter.** One parameter may vary between 0 and 1, and another between 0 and 1000. A single step size
+cannot suit both. So warmup also estimates the variance $m_i$ of each parameter from the draws so far, and the kernel uses it to
+scale its steps:
+
+$$
+q'_i = q_i + \varepsilon \sqrt{m_i}\, z_i .
+$$
+
+These variances are called the **metric**. They are the same as $M^{-1}$ in NUTS.
+
+In a kernel, you mark such values with `@adapt`, and Laplace does the rest:
+
+```lapkernel
+tuning {
+  real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.234);
+  vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+}
+```
+
+**After warmup, everything is fixed.** The proof above is about a kernel $K$ that stays the same. If $\varepsilon$ kept changing
+with the history of the chain, it would no longer apply. The draws from warmup are therefore thrown away.
+
+## Parameters with limits
+
+A standard deviation must be positive. But if we add a random number to it, it may become negative.
+
+Stan solves this before the sampler sees the parameter. For `real<lower=0> sigma`, the sampler works with
+
+$$
+q = \log \sigma, \qquad \sigma = e^{q} .
+$$
+
+Now $q$ can be any number, and $\sigma$ is always positive. But we may not simply insert $e^q$ into the density. The
+transformation stretches some regions and squeezes others, so the density has to be multiplied by the derivative:
+
+$$
+\pi_q(q) = \pi_\sigma(e^{q}) \cdot \left|\frac{d\sigma}{dq}\right| = \pi_\sigma(e^{q})\, e^{q},
+\qquad \text{so} \qquad
+\ell_q(q) = \ell_\sigma(e^q) + q .
+$$
+
+For several parameters, the derivative becomes the determinant of a matrix, the **Jacobian**.
+
+As the author of a kernel, you do not have to do any of this. It is already included in `lp`, `grad` and `log_density`. You only
+have to remember one thing: **`q` contains the transformed values**. If you print it, you see $\log \sigma$ and not $\sigma$. In the
+results, Laplace writes the original values again.
+
+## Two small languages
+
+You have now seen everything that the two kinds of files express:
+
+- A **`.lapkernel`** file describes **one kernel $K$**: how it suggests a point, what the correction is, and what it learns during
+  warmup.
+- A **`.lapsampler`** file describes **how kernels are combined**: which parameters they move, and in which order, such as
+  $K_1 K_2$ or $w K_1 + (1-w) K_2$.
+
+They are separate because they are separate tasks. You can combine existing kernels without ever writing one. And if you write a
+kernel, it does not need to know which parameters it will move, or which other kernels run beside it.
+
+## Where to go next
+
+- To try a sampler on your own model, continue with [Running a sampler](/lapkernel/use/run/).
+- To write a kernel right away, go to [Your first kernel](/lapkernel/write/first/).
+- If you meet a word you do not know, look it up in [All the words on one page](/lapkernel/words/).
+
+## Further reading
+
+- N. Metropolis and others (1953). *Equation of State Calculations by Fast Computing Machines.* The Journal of Chemical Physics
+  21(6).
+- W. K. Hastings (1970). *Monte Carlo Sampling Methods Using Markov Chains and Their Applications.* Biometrika 57(1).
+- G. O. Roberts and J. S. Rosenthal (2001). *Optimal Scaling for Various Metropolis–Hastings Algorithms.* Statistical Science 16(4).
+  This is where the targets 0.234 and 0.574 are explained.

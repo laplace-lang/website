@@ -1,0 +1,116 @@
+---
+title: "The Laplace philosophy"
+description: "What Laplace is for, and the ideas behind it."
+---
+
+import { Aside, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Laplace is a probabilistic programming language built on top of Stan. It has two goals:
+
+- **To make models easier to build and to maintain**, whether you work in research or in a
+  company.
+- **To give you as much control as you want**, all the way down to the sampler.
+
+The second goal is optional. If you never want to think about samplers, you never have to.
+
+## Built on Stan, not instead of it
+
+Stan is an excellent language with a sampler that people trust. We did not want to replace
+it, so we built on it.
+
+Everything you know about Stan still holds. The blocks, the functions and the distributions
+are the same, and almost any Stan model is already a Laplace model. What Laplace adds is
+what you need once your work grows: when a model becomes long, when you have ten of them,
+or when someone else has to continue what you started.
+
+## Good work should be reused
+
+A lot of statistical code is written again and again. Someone carefully works out a
+Gaussian process or a survival model, and the next person finds it in a blog post, copies
+it, and changes a few names. If a mistake is found later, the copies never hear about it.
+
+We think that a good piece of a model should be written once, tested, and then used by
+everyone. So in Laplace:
+
+- **Using someone's work takes two lines.** One command adds a library, and one line
+  imports it.
+- **Sharing your own is just as simple.** A library is a folder with your functions in it.
+- **You can rely on what you use.** Libraries can have tests and documentation. To be
+  listed in the Laplace registry, a library must have tests for every public function.
+- **Nothing changes behind your back.** Your project remembers the exact version of every
+  library, so a model gives the same compiled file today and in two years.
+
+## Models should stay easy to change
+
+Writing a model is only the beginning. You will come back to it: to try another prior, add
+a group, or explain it to a colleague.
+
+Laplace helps you to say things once. If the same calculation appears in five places, it
+can be one [function](/language/functions-as-arguments/). If the same structure is spread
+over three blocks, it can be one [template](/language/templates/). A shorter model is
+easier to read, and there are fewer places to forget when you change it.
+
+## As much control as you want
+
+Most tools ask you to choose. Either they are simple, and you cannot change what happens
+inside, or you can change everything, and have to know everything.
+
+Laplace is built in levels. Start at the top, and stop wherever you like:
+
+| Level | What you do |
+| --- | --- |
+| **1. Write a model** | Like in Stan. Stan's own sampler runs it. |
+| **2. Use libraries** | Build your model from parts that others have written. |
+| **3. Write libraries** | Share your own functions, templates and macros. |
+| **4. Combine samplers** | Choose which sampler is used for which parameters. |
+| **5. Write a sampler** | Describe your own method in a small language made for it. |
+
+Each level works without the ones below it. Many people will be happy at level 1 or 2 for
+years, and that is how it is meant to be.
+
+### What the deeper levels look like
+
+Say you want to experiment, and use a different method for one of your parameters. You
+describe that in a small file next to your model:
+
+```lapsampler title="pots.lapsampler"
+sampler pots {
+  kernel {
+    block(sigma) : adapt(rwm())
+    rest         : nuts()
+  }
+}
+```
+
+This says: use a random walk for `sigma`, and Stan's method, NUTS, for the rest. The model
+itself does not change.
+
+If no existing method does what you need, you can write your own. You can then share it as a
+library, just like a function, so that others can try it on their models.
+
+<Aside type="caution">
+The sampler levels are still experimental, and they are meant for exploring. For most models
+NUTS is the best choice. A combination that you made yourself can give wrong answers, so
+always check its results. [Why custom samplers](/lapkernel/why/) helps you to decide.
+</Aside>
+
+## What we promise
+
+Some decisions guide everything else we do:
+
+- **You can always read the result.** A `.laplace` model becomes a plain `.stan` file that a
+  person can open and understand. There is no hidden step.
+- **You can always leave.** The compiled file works without Laplace. If you stop using
+  Laplace tomorrow, your models still run.
+- **The same input gives the same output.** On every computer, every time.
+- **We do not change what you wrote.** Laplace fills in the parts that you ask for. It does
+  not reinterpret your model or try to be clever with it.
+
+## Where to go next
+
+<CardGrid>
+  <LinkCard title="Install Laplace" href="/start/installation/" description="Set it up on your computer." />
+  <LinkCard title="Your first model" href="/start/first-model/" description="From an empty folder to a result." />
+  <LinkCard title="Laplace for Stan users" href="/start/for-stan-users/" description="What is new, and what stays the same." />
+  <LinkCard title="The language" href="/language/project-layout/" description="Every feature, one page at a time." />
+</CardGrid>

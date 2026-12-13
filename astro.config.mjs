@@ -71,7 +71,7 @@ export default defineConfig({
 				{
 					label: 'Get started',
 					items: [
-						'start/overview',
+						'start/philosophy',
 						'start/installation',
 						'start/first-model',
 						'start/for-stan-users',

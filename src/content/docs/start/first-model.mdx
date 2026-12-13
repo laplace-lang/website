@@ -1,8 +1,309 @@
 ---
 title: "Your first model"
-description: "Create a project, import a library and build your first model."
+description: "From an empty folder to a result, one step at a time."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace init", "Adding a library with laplace add", "Writing model.laplace", "laplace build and reading the output", "Running it with CmdStan or cmdlaplacer"]} />
+On this page you build a complete Laplace project from nothing. You have measured a bean
+plant every three days, and you want to know how tall it will get and when it grows
+fastest.
+
+It takes about ten minutes. You need Laplace and Stan, so follow
+[Installation](/start/installation/) first if you have not done so.
+
+## 1. Make the folders
+
+You will write a small library and a model that uses it. Each gets its own folder:
+
+```sh
+mkdir garden
+cd garden
+mkdir curves beans
+```
+
+At the end, you will have these files:
+
+<FileTree>
+
+- garden/
+  - curves/ the library
+    - curves.laplacelib
+    - laplace.toml
+  - beans/ the model
+    - beans.laplace
+    - laplace.toml written by Laplace
+    - laplace.lock written by Laplace
+    - build/
+      - beans.stan written by Laplace
+
+</FileTree>
+
+## 2. Write a small library
+
+Usually you would use a library that someone else has made. Here you write it yourself, so
+that you see both sides. It has a single function.
+
+Create this file in the `curves` folder:
+
+```laplacelib title="curves/curves.laplacelib"
+// @laplace
+// @brief The height of a plant on each day, as an S-shaped curve.
+pub vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(speed * (t - midpoint));
+}
+```
+
+It is an ordinary Stan function with two additions. The word `pub` allows models to use it,
+and the comment describes it.
+
+The curve starts low, rises quickly, and then levels off. It needs three numbers:
+
+- `height`: how tall the plant gets in the end
+- `midpoint`: the day on which it grows fastest
+- `speed`: how quickly it grows
+
+A library also needs a name and a version. They go in a second file, in the same folder:
+
+```toml title="curves/laplace.toml"
+name = "curves"
+version = "0.1.0"
+```
+
+That is a complete library.
+
+## 3. Write the model
+
+Create this file in the `beans` folder:
+
+```laplace title="beans/beans.laplace"
+library {
+  import curves
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ normal(curves::logistic(day, height, midpoint, speed), sigma);
+}
+```
+
+If you know Stan, only two things are new. The `library` block at the top says that the
+model uses `curves`, and `curves::logistic` calls the function from it.
+
+In the last line, the model says that the measured heights lie around the curve. `sigma` is
+how far they typically are from it.
+
+## 4. Add the library to the project
+
+Go into the `beans` folder, and tell Laplace where the library is:
+
+```sh
+cd beans
+laplace add curves --path ../curves
+```
+
+```
+added curves@0.1.0 (path+../curves)
+```
+
+You only do this once. Laplace writes it down in `laplace.toml` and `laplace.lock`.
+
+## 5. Build it
+
+```sh
+laplace build beans.laplace
+```
+
+```
+wrote build/beans.stan (32 lines, 1 dependency)
+```
+
+Open `build/beans.stan` and have a look. You will find your model, with the `logistic`
+function copied in at the top. From here on, it is a normal Stan file.
+
+## 6. Run it
+
+Create one more file in the `beans` folder. It holds the measurements, and runs the model
+with Stan:
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+```r title="beans/run.R"
+library(cmdstanr)
+
+plant <- list(
+  N = 13,
+  day = c(3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39),
+  cm = c(1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5)
+)
+
+model <- cmdstan_model("build/beans.stan")
+fit <- model$sample(data = plant, seed = 1)
+
+print(fit$summary())
+```
+
+Run it from the `beans` folder:
+
+```sh
+Rscript run.R
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python title="beans/run.py"
+from cmdstanpy import CmdStanModel
+
+plant = {
+    "N": 13,
+    "day": [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39],
+    "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5],
+}
+
+model = CmdStanModel(stan_file="build/beans.stan")
+fit = model.sample(data=plant, seed=1)
+
+print(fit.summary()[["Mean", "5%", "95%", "R_hat"]])
+```
+
+Run it from the `beans` folder:
+
+```sh
+python run.py
+```
+
+</TabItem>
+</Tabs>
+
+The first time, Stan needs a minute to prepare the model. After that it is quick.
+
+<Aside type="note">
+Stan may print a message about a proposal that "is about to be rejected", or a "non-fatal
+error". If it only appears a few times, as it does here, you can ignore it. Stan is trying
+out extreme values at the start.
+</Aside>
+
+## 7. Read the result
+
+At the end, you see a table like this:
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+```
+# A tibble: 5 × 10
+  variable   mean median     sd    mad     q5    q95  rhat ess_bulk ess_tail
+  <chr>     <dbl>  <dbl>  <dbl>  <dbl>  <dbl>  <dbl> <dbl>    <dbl>    <dbl>
+1 lp__     -0.306  0.114 1.74   1.48   -3.67   1.73  1.00     1410.    1772.
+2 height   48.3   48.3   0.655  0.591  47.3   49.3   1.00     1647.    1805.
+3 midpoint 18.0   18.0   0.245  0.223  17.7   18.5   1.00     1656.    1809.
+4 speed     0.247  0.247 0.0124 0.0115  0.227  0.267 1.00     1849.    1835.
+5 sigma     0.996  0.954 0.257  0.220   0.669  1.47  1.000    2166.    2480.
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```
+            Mean         5%        95%     R_hat
+lp__      -0.306211  -3.668680   1.730650  1.000160
+height    48.288700  47.277400  49.347000  1.002460
+midpoint  18.049700  17.664900  18.457600  1.001860
+speed      0.247001   0.227408   0.267473  1.003130
+sigma      0.996372   0.669361   1.472500  0.999911
+```
+
+</TabItem>
+</Tabs>
+
+Your numbers may differ a little in the last digits. Here is what they say:
+
+- **`height`**: the plant will get about 48 cm tall. The model is 90% sure that it is
+  between 47 and 49 cm.
+- **`midpoint`**: it grew fastest around day 18.
+- **`speed`**: this says how steep the curve is. A larger number means faster growth.
+- **`sigma`**: your measurements are usually within about 1 cm of the curve. That is a
+  good fit.
+
+The column `rhat` (in Python, `R_hat`) shows if Stan has done its job properly. It should be
+very close to 1, and it is. You can ignore the row `lp__`.
+
+**Congratulations, you have built and run your first Laplace model.**
+
+## 8. Change something
+
+Is this the right curve for beans? There is another well-known growth curve, named after
+Gompertz. It rises more quickly and then slows down gradually. Let us try it.
+
+Add it at the end of your library:
+
+```laplacelib title="curves/curves.laplacelib"
+// @laplace
+// @brief The height of a plant on each day, as a curve that slows down gradually.
+pub vector gompertz(vector t, real height, real midpoint, real speed) {
+  return height * exp(-exp(-speed * (t - midpoint)));
+}
+```
+
+It takes the same arguments, so in the model you only have to change one word:
+
+```laplace title="beans/beans.laplace" "gompertz"
+  cm ~ normal(curves::gompertz(day, height, midpoint, speed), sigma);
+```
+
+Build the model again:
+
+```sh
+laplace build beans.laplace
+```
+
+```
+refreshed curves@0.1.0 (source changed)
+wrote build/beans.stan (39 lines, 1 dependency)
+```
+
+Laplace noticed by itself that the library has changed. Now run the script again, and
+compare `sigma`:
+
+| Curve | `sigma` |
+| --- | --- |
+| `logistic` | 1.0 |
+| `gompertz` | 1.6 |
+
+With the Gompertz curve, the measurements are further away from the curve. So for this
+plant, the S-shaped curve describes the growth better.
+
+<Aside type="tip">
+Comparing `sigma` is a quick first look. To compare models properly, use a method made for it,
+such as cross-validation with the [loo](https://mc-stan.org/loo/) package in R.
+</Aside>
+
+## What you have learned
+
+You wrote a library, used it in a model, ran the model, and changed it by replacing one
+word. Those are the basics of working with Laplace.
+
+From here you can:
+
+- read [Laplace for Stan users](/start/for-stan-users/) for an overview of what else is new,
+- learn [the language](/language/project-layout/) one feature at a time, or
+- see how to give [every plant its own curve](/language/templates/), with a template.

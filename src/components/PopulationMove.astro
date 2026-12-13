@@ -1,0 +1,110 @@
+---
+// One differential-evolution move, for lapkernel/combine/population.mdx. The
+// points are real: one population of 20 on a normal with correlation 0.9
+// (seed 1, population 1, draw 601). The chosen pair is picked for clarity.
+const members = [[-2.08, -2.0], [-0.82, -1.73], [-0.62, 0.35], [-0.26, -0.46], [0.24, 0.14], [-1.34, -1.19], [0.54, 0.17], [-0.04, 0.22], [0.21, 0.12], [-0.33, 0.31], [-0.14, -0.08], [-0.42, -1.04], [-0.09, -0.54], [0.38, 0.51], [-1.3, -1.1], [-0.03, 0.21], [-0.53, -0.46], [-0.98, -1.22], [0.36, -0.7], [-1.13, -0.11]];
+const me = members[5];
+const a = members[13];
+const b = members[17];
+const to = [me[0] + a[0] - b[0], me[1] + a[1] - b[1]];
+const x = (v: number) => 320 + (v + 0.8) * 150;
+const y = (v: number) => 170 - (v + 0.75) * 105;
+// Stop an arrow short of the point it leads to.
+const arrow = (p: number[], q: number[]) => {
+	const [x1, y1, x2, y2] = [x(p[0]), y(p[1]), x(q[0]), y(q[1])];
+	const l = Math.hypot(x2 - x1, y2 - y1);
+	const [ux, uy] = [(x2 - x1) / l, (y2 - y1) / l];
+	return { x1: x1 + ux * 9, y1: y1 + uy * 9, x2: x2 - ux * 13, y2: y2 - uy * 13 };
+};
+---
+
+<figure class="move not-content">
+	<div class="legend">
+		<span><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" class="mine" /></svg> First half</span>
+		<span><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" class="other" /></svg> Second half</span>
+	</div>
+	<svg viewBox="0 0 640 330" role="img" aria-label="Twenty chains as points along a narrow diagonal band. An arrow leads from point B to point A, both in the second half. The same arrow, attached to chain q in the first half, leads to the suggested point, which lies on the band too.">
+		<defs>
+			<marker id="pm-head" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="head" /></marker>
+		</defs>
+		{members.map((m, i) => <circle cx={x(m[0])} cy={y(m[1])} r={i < 10 ? 5 : 5.5} class={i < 10 ? 'mine' : 'other'} />)}
+		<line {...arrow(b, a)} class="pair" marker-end="url(#pm-head)" />
+		<line {...arrow(me, to)} class="step" marker-end="url(#pm-head)" />
+		<circle cx={x(to[0])} cy={y(to[1])} r="6" class="target" />
+		<text x={x(a[0]) + 12} y={y(a[1]) + 1}>A</text>
+		<text x={x(b[0]) + 2} y={y(b[1]) + 22}>B</text>
+		<text x={x(me[0]) - 12} y={y(me[1]) - 9} text-anchor="end">q</text>
+		<text x={x(to[0]) - 12} y={y(to[1]) - 11} text-anchor="end">suggested point</text>
+	</svg>
+	<figcaption>The 20 chains of one population, on a posterior with two related parameters. The arrow from B to A is attached to q.</figcaption>
+</figure>
+
+<style>
+	.move {
+		--mark: #8b5cf6;
+		margin: 1.5rem 0;
+	}
+	:global([data-theme='light']) .move {
+		--mark: #6d28d9;
+	}
+	.legend {
+		display: flex;
+		gap: 1.25rem;
+		justify-content: center;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.legend span {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.legend svg {
+		width: 14px;
+		height: 14px;
+	}
+	.move > svg {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.mine {
+		fill: var(--sl-color-bg);
+		stroke: var(--sl-color-gray-2);
+		stroke-width: 2;
+	}
+	.other {
+		fill: var(--mark);
+	}
+	.target {
+		fill: none;
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+		stroke-dasharray: 3 2.5;
+	}
+	.pair,
+	.step {
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	.pair {
+		stroke-dasharray: 5 4;
+	}
+	.head {
+		fill: var(--sl-color-white);
+	}
+	text {
+		fill: var(--sl-color-white);
+		font-size: 15px;
+		font-weight: 600;
+		paint-order: stroke;
+		stroke: var(--sl-color-bg);
+		stroke-width: 4px;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+</style>

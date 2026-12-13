@@ -141,7 +141,17 @@ export default defineConfig({
 								'lapkernel/write/adapt',
 								'lapkernel/write/language',
 								'lapkernel/write/leapfrog',
-								'lapkernel/write/examples',
+								{
+									label: 'More examples',
+									collapsed: true,
+									items: [
+										'lapkernel/write/examples',
+										'lapkernel/write/examples/barker',
+										'lapkernel/write/examples/slice',
+										'lapkernel/write/examples/multiple-try',
+										'lapkernel/write/examples/second-chance',
+									],
+								},
 							],
 						},
 						{

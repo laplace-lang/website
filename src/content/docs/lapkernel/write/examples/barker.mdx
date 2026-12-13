@@ -1,0 +1,143 @@
+---
+title: "Barker's proposal"
+description: "A kernel that uses the gradient for the direction, but never for the length of the step."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`mala` moves in the direction of the gradient. The steeper the hill, the larger the step. Usually this is good. But where the hill is **very** steep, the step becomes so large that it flies over the top and far down on the other side.
+
+**Barker's proposal** avoids this. It asks the gradient only one question: *left or right?* How far it goes does not depend on the gradient.
+
+## The idea
+
+For each parameter:
+
+1. Draw a random step $w$, as in a random walk.
+2. Decide whether to keep its direction or to turn it around. Going uphill is more likely:
+
+$$
+P(\text{keep } w) = \frac{1}{1 + e^{-w\, \partial_i \ell(q)}} .
+$$
+
+| If the step leads | then $w\, \partial_i \ell$ is | and it is kept with probability |
+| --- | --- | --- |
+| steeply uphill | 3 | 95% |
+| a little uphill | 0.5 | 62% |
+| over flat ground | 0 | 50% |
+| steeply downhill | −3 | 5% |
+
+So an extremely large gradient only means that the direction is (almost) certain. The length is still $|w|$.
+
+## The code
+
+```lapkernel title="barker.lapkernel"
+kernel barker {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.4);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    // 1. a symmetric random step for each parameter
+    vector[dim] w = eps * sqrt(m) .* std_normal_rng(dim);
+
+    // 2. keep its direction, or turn it around
+    vector[dim] q_new = q;
+    for (i in 1:dim) {
+      if (uniform_rng(0, 1) < inv_logit(w[i] * grad[i])) {
+        q_new[i] = q[i] + w[i];
+      } else {
+        q_new[i] = q[i] - w[i];
+      }
+    }
+
+    // 3. the correction
+    (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+    vector[dim] d = q_new - q;
+    real c = 0;
+    for (i in 1:dim) {
+      c += log1p_exp(-d[i] * grad[i]) - log1p_exp(d[i] * grad_new[i]);
+    }
+    propose(q_new, c);
+  }
+}
+```
+
+### Piece by piece
+
+**The random step.** This line is the same as in a random walk. `w` contains one number for each parameter.
+
+**The direction.** `inv_logit(x)` is the function $1 / (1 + e^{-x})$ from the formula above. "Do it with probability $P$" is written as `uniform_rng(0, 1) < P`. The loop makes this decision for each parameter separately.
+
+**The correction.** Because uphill is more likely than downhill, the way back is not as likely as the way there. So we need a `c`. `d` is the step that was really taken, after the decision about the direction. The gradient at the new point is needed for the way back.
+
+## Why the correction looks like this
+
+Let us look at one parameter, and follow the [recipe](/lapkernel/write/ending/#when-the-correction-is-not-0).
+
+There are two ways to make the step $d$. Either we drew $w = d$ and kept it, or we drew $w = -d$ and turned it around. Both have the same density $\varphi(d)$, because the normal distribution is symmetric. And both have the same probability to end with $d$:
+$1 / (1 + e^{-d\, \ell'(q)})$. So the density of the way there is
+
+$$
+g(q' \mid q) = \frac{2\, \varphi(d)}{1 + e^{-d\, \ell'(q)}} .
+$$
+
+For the way back, the step is $-d$, and we use the gradient at $q'$:
+
+$$
+g(q \mid q') = \frac{2\, \varphi(d)}{1 + e^{d\, \ell'(q')}} .
+$$
+
+In the difference of the logarithms, $2 \varphi(d)$ cancels:
+
+$$
+c = \log\!\big(1 + e^{-d\, \ell'(q)}\big) - \log\!\big(1 + e^{d\, \ell'(q')}\big) .
+$$
+
+With `log1p_exp(x)`, which is $\log(1 + e^x)$, this is exactly the line in the code. For several parameters, we add them up, because they are drawn independently.
+
+## How good is it?
+
+First, 10 independent standard normal parameters, with fixed step sizes and 80,000 draws. This is the effective sample size:
+
+| Step size | `mala` | Barker |
+| --- | --- | --- |
+| 1 | **20,492** | 10,512 |
+| 1.5 | **8,256** | 7,026 |
+| 2 | 325 | **2,235** |
+| 3 | 4 | **192** |
+
+If the step size is right, `mala` is about twice as good. But if it is too large, `mala` breaks down completely, while Barker's proposal only gets slower.
+
+Now we make the first parameter ten times smaller than the others. This happens all the time in real models:
+
+| Step size | `mala` | Barker |
+| --- | --- | --- |
+| 0.5 | 4 | **1,629** |
+| 1 | 4 | **1,995** |
+
+`mala` does not accept a single step. For the small parameter, the gradient is so large that every suggestion lands far away.
+
+With `@adapt` for both, warmup finds good values, and `mala` is ahead again (17,616 against 7,528).
+
+## When to use it
+
+- **Warmup has difficulties**, for example because the step size is hard to find, or the chain starts far away, where the gradient is huge.
+- **The gradient changes a lot** from place to place, as in models with exponential functions.
+- As a **robust part** of a combination, where you do not want to worry.
+
+If `mala` runs well for your model, it is faster.
+
+## A little history
+
+In 1965, A. A. Barker published a simulation of a plasma of protons and electrons in an Australian physics journal. It used a rule for accepting a new point that was different from the one of Metropolis: go there with probability $\pi(q') / (\pi(q) + \pi(q'))$.
+
+It is correct, too. But in 1973, P. H. Peskun proved that the rule of Metropolis is always at least as good, because it rejects less often. So Barker's rule was almost forgotten.
+
+Almost 50 years later, Samuel Livingstone and Giacomo Zanella had a new idea. They did not use Barker's formula to *accept* a point, but to *suggest* one. There, it is a great advantage that the formula never becomes larger than 1. This is the kernel on this page.
+
+## Further reading
+
+- S. Livingstone and G. Zanella (2022). *The Barker Proposal: Combining Robustness and Efficiency in Gradient-Based MCMC.* Journal of the Royal Statistical Society, Series B 84(2).
+- A. A. Barker (1965). *Monte Carlo Calculations of the Radial Distribution Functions for a Proton–Electron Plasma.* Australian Journal of Physics 18.
+- P. H. Peskun (1973). *Optimum Monte-Carlo Sampling Using Markov Chains.* Biometrika 60(3).

@@ -1,0 +1,162 @@
+---
+title: "Slice sampling"
+description: "A kernel without rejections, which cuts the posterior at a random height."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import SliceCut from '../../../../../components/SliceCut.astro';
+
+All kernels so far suggest a point, and may be rejected. **Slice sampling** works differently. It always moves, and it hardly needs any tuning.
+
+## The idea
+
+Imagine the area under the curve of the density. If you could choose a point in this area at random, all places equally likely, then its horizontal position would have exactly the right distribution: where the curve is high, there is more area, so you land there more often.
+
+Slice sampling does this in two simple steps, one vertical and one horizontal:
+
+1. **Up and down.** At the current position `x0`, choose a random height between 0 and the curve.
+2. **Left and right.** Cut the area at this height. Choose a random point on the cut.
+
+<SliceCut />
+
+The cut is called the **slice**. It contains all places where the density is higher than `height`. As you see, it can consist of several pieces.
+
+The second step is the difficult one. We do not know where the slice begins and ends. We can only ask at single points: "Is the density here above the height?" So the kernel puts an interval around `x0`, makes it longer until it reaches beyond the slice, and then draws points from it until one of them is in the slice.
+
+## The code
+
+The kernel changes one parameter after the other, each in this way.
+
+```lapkernel title="slice.lapkernel"
+kernel slice {
+  tuning {
+    real<lower=0> w = 1;
+    int<lower=1> max_steps = 20;
+  }
+  step {
+    vector[dim] x = q;
+    real lp_x = lp;
+
+    for (i in 1:dim) {
+      real x0 = x[i];
+
+      // 1. the height of the cut
+      real height = lp_x - exponential_rng(1);
+
+      // 2. an interval around x0, at a random place
+      real left = x0 - w * uniform_rng(0, 1);
+      real right = left + w;
+
+      // 3. make it longer, until both ends are outside of the slice
+      int n_left = discrete_range_rng(0, max_steps - 1);
+      int n_right = max_steps - 1 - n_left;
+      x[i] = left;
+      while (n_left > 0 && log_density(x) > height) {
+        left -= w;
+        n_left -= 1;
+        x[i] = left;
+      }
+      x[i] = right;
+      while (n_right > 0 && log_density(x) > height) {
+        right += w;
+        n_right -= 1;
+        x[i] = right;
+      }
+
+      // 4. draw from the interval, until a point is inside of the slice
+      while (1) {
+        x[i] = uniform_rng(left, right);
+        lp_x = log_density(x);
+        if (lp_x > height) {
+          break;
+        }
+        if (x[i] < x0) {
+          left = x[i];
+        } else {
+          right = x[i];
+        }
+      }
+    }
+    move(x);
+  }
+}
+```
+
+### Piece by piece
+
+**`x` and `lp_x`.** We cannot change `q`, so we work with a copy. `lp_x` is always the log density at `x`.
+
+**1. The height.** We want a uniform random height between 0 and the density $\pi(x_0)$. That is $u \cdot \pi(x_0)$ with $u$ between 0 and 1. On the log scale, it becomes $\ell(x_0) + \log u$. And $-\log u$ has an exponential distribution, so we can write `lp_x - exponential_rng(1)`.
+
+**2. The first interval.** It has the width `w` and contains `x0`, but `x0` is not in the middle. Its place in the interval is random. This is important, as you will see below.
+
+**3. Stepping out.** If the left end is still in the slice, we have not reached the border yet. So we move it further to the left, by `w` each time. Then we do the same on the right. Together, we take at most `max_steps - 1` such steps, divided randomly between the two sides.
+
+**4. Shrinking.** We draw a point from the interval. If it is in the slice, we are done, and `break` leaves the loop. If not, the point becomes the new end of the interval, on its side of `x0`. So the interval gets shorter with every miss, but always contains `x0`. This is why the loop always ends: close enough to `x0`, everything is in the slice.
+
+**The end.** `move(x)` goes to the new point. There is nothing to accept or reject.
+
+## Why this gives the right answer
+
+We look at the pair $(x, h)$ of position and height, and give it the uniform distribution on the area under the curve:
+
+$$
+p(x, h) \propto \begin{cases} 1 & \text{if } 0 < h < \pi(x), \\ 0 & \text{otherwise.} \end{cases}
+$$
+
+If we ignore $h$, we get the right distribution for $x$:
+
+$$
+\int_0^{\pi(x)} 1 \, dh = \pi(x) .
+$$
+
+Step 1 draws $h$ from its conditional distribution for fixed $x$, which is uniform between 0 and $\pi(x)$. The other steps draw $x$ for fixed $h$, which is uniform on the slice. So this is a [block sampler](/lapkernel/combine/blocks/#why-this-gives-the-right-answer) with the two blocks $h$ and $x$.
+
+One question remains: is the new point really uniform on the slice, even though the interval was built around the old one? Neal has shown that the whole search is **symmetric**. For two points $a$ and $b$ in the slice, it is equally likely to get from $a$ to $b$ as from $b$ to $a$. This is the reason for the random
+details: the random place of the first interval, the random division of the steps, and the rule for shrinking. If you always put `x0` in the middle, for example, the symmetry is lost, and the kernel is wrong.
+
+## How good is it?
+
+We tried very different widths on `x ~ normal(3, 2)`, with 40,000 draws, and compared it with a random walk with the same step size:
+
+| `w`, or step size | Slice: ESS | Random walk: ESS |
+| --- | --- | --- |
+| 0.1 | 1,353 | 25 |
+| 1 | 25,229 | 2,004 |
+| 10 | 38,198 | 6,177 |
+| 100 | 37,964 | 792 |
+
+From 1 to 100, the slice sampler always works well. If `w` is too small, the interval grows. If it is too large, the interval shrinks. So `w` mostly changes the **cost**, and hardly the quality. Only if it is much too small does `max_steps` stop the growth too early.
+
+But each draw costs more: about 5 to 8 evaluations here, instead of 1.
+
+It can also jump between peaks, because the slice may have several pieces. For our example with peaks at 5 and −5:
+
+| `w` | Draws above 0 (correct: 70%) | Jumps |
+| --- | --- | --- |
+| 1 | 75%, no chain changes its peak | 0 |
+| 10 | 69% | 2,629 |
+| 100 | 70% | 6,722 |
+
+The interval must be long enough to reach the other peak.
+
+## When to use it
+
+- **A few parameters, and you do not want to tune anything.** This is the main strength of slice sampling.
+- **No gradient is needed**, so it also works where the gradient is expensive or unreliable.
+- **As a block for one difficult parameter**, for example a standard deviation: `block(tau) : ./slice.lapkernel;`.
+
+It is not a good choice for many parameters. Each one needs several evaluations of the whole model. And because it moves one parameter at a time, strongly related parameters slow it down.
+
+## A little history
+
+The idea of adding an invisible height is older than its name. In 1987, Robert Swendsen and Jian-Sheng Wang used a similar trick to simulate magnets, and made calculations possible that had been far too slow before.
+
+Radford Neal turned it into a general method. His article from 2003 describes stepping out and shrinking as we use them here. Some years later, slice sampling was a standard part of BUGS and JAGS, the programs that many people used for Bayesian models before Stan. So if you have ever used one of them, you have probably used slice sampling without knowing it.
+
+Neal has also played a large part in the history of HMC, which he brought from physics to statistics.
+
+## Further reading
+
+- R. M. Neal (2003). *Slice Sampling.* The Annals of Statistics 31(3). With the proof, and many variations.
+- R. H. Swendsen and J.-S. Wang (1987). *Nonuniversal Critical Dynamics in Monte Carlo Simulations.* Physical Review Letters 58(2).

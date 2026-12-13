@@ -138,11 +138,11 @@ $\log u < \log \alpha$.
 
 And if we reject, we write `move(q)`: stay here. With the same seed, this kernel gives exactly the same draws as `walk.lapkernel` from [Your first kernel](/lapkernel/write/first/#version-3-ask-the-model).
 
-For a simple case like this, `propose` is shorter and safer. You need your own decision if the rule is a different one, for example if a rejected point gets a second chance.
+For a simple case like this, `propose` is shorter and safer. You need your own decision if the rule is a different one, for example if a rejected point gets [a second chance](/lapkernel/write/examples/second-chance/).
 
 **2. You draw directly from the correct distribution.** If you know it, no test is needed. An example is in [The ideas behind it](/lapkernel/ideas/#moving-without-a-question-move).
 
-**3. The method is built so that it never rejects.** The best known one is slice sampling, which we will see in [More examples](/lapkernel/write/examples/).
+**3. The method is built so that it never rejects.** The best known one is slice sampling, which we will see in [one of the examples](/lapkernel/write/examples/slice/).
 
 If you `move` to an impossible point, the run stops:
 

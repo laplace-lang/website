@@ -1,0 +1,136 @@
+---
+title: "A second chance: delayed rejection"
+description: "A kernel that tries a careful step after a bold one was rejected."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+If a random walk rejects a point, it stays where it is. The evaluation of the model was for nothing.
+
+**Delayed rejection** does not give up so quickly. If the first try is rejected, it makes a second one, usually with a smaller step. Only if this fails too does the chain stay.
+
+## The idea
+
+1. Try a **bold**, large step. If it is accepted, go there.
+2. If not, try a **careful**, small step from the old position. If it is accepted, go there.
+3. If not, stay.
+
+So one kernel can do both: jump far when it is possible, and move a little when it is not. You do not have to know in advance which step size is right.
+
+But the second decision needs a correction. We only come to the second try **because** the first one was rejected. The way back must have the same story: from the new point, the same bold try would have to be rejected as well. How likely that is, has to be part of the calculation.
+
+## The code
+
+```lapkernel title="second_chance.lapkernel"
+kernel second_chance {
+  tuning {
+    real<lower=0> eps = 1;
+    real<lower=1> shrink = 5;
+  }
+  step {
+    // 1. the first try: a large step
+    vector[dim] y1 = q + eps * std_normal_rng(dim);
+    real lp1 = log_density(y1);
+    real log_a1 = fmin(0, lp1 - lp);
+
+    if (log(uniform_rng(0, 1)) < log_a1) {
+      move(y1);
+    } else {
+      // 2. the second try: a smaller step, from q again
+      vector[dim] y2 = q + eps / shrink * std_normal_rng(dim);
+      real lp2 = log_density(y2);
+
+      // 3. its probability, with the rejected first try taken into account
+      real log_a1_back = fmin(0, lp1 - lp2);
+      real there = normal_lpdf(y1 | q, eps) + log1m_exp(log_a1);
+      real back = normal_lpdf(y1 | y2, eps) + log1m_exp(log_a1_back);
+      real log_a2 = lp2 - lp + back - there;
+
+      if (log(uniform_rng(0, 1)) < log_a2) {
+        move(y2);
+      } else {
+        move(q);
+      }
+    }
+  }
+}
+```
+
+### Piece by piece
+
+**The settings.** `eps` is the size of the bold step. The careful one is smaller by the factor `shrink`.
+
+**1. The first try.** This is a normal random walk, but we make the decision ourselves, as in [`by_hand`](/lapkernel/write/ending/#move). `fmin(0, ...)` is the logarithm of $\min(1, \dots)$. We need our own decision, because `propose` would end the step, and there would be no second try.
+
+**2. The second try.** It starts from `q` again, and not from the rejected point.
+
+**3. The second decision.** `log_a1_back` is the answer to the question: *"If I were at `y2`, and had tried the same point `y1`, would it have been accepted?"* The lines `there` and `back` describe the two stories:
+
+| | The first try suggests `y1` | and it is rejected |
+| --- | --- | --- |
+| `there`, starting at `q` | `normal_lpdf(y1 \| q, eps)` | `log1m_exp(log_a1)` |
+| `back`, starting at `y2` | `normal_lpdf(y1 \| y2, eps)` | `log1m_exp(log_a1_back)` |
+
+`log1m_exp(a)` is $\log(1 - e^a)$. So if `log_a1` is the logarithm of the probability to accept, this is the logarithm of the probability to **reject**.
+
+**Three endings.** The step ends with `move(y1)`, `move(y2)` or `move(q)`. Each way through the code has exactly one of them, as the [rules](/lapkernel/write/ending/#the-rules) demand.
+
+## Why this gives the right answer
+
+The first try is a normal Metropolis step, so it is in balance by itself. Look at the second one. The flow from $q$ to $y_2$, through a rejected point $y_1$, is
+
+$$
+\pi(q)\; \underbrace{g_1(y_1 \mid q)\, \big(1 - \alpha_1(q, y_1)\big)}_{\text{first try, rejected}}\; g_2(y_2 \mid q)\; \alpha_2 .
+$$
+
+The flow back, through **the same** $y_1$, has the same form with $q$ and $y_2$ exchanged. For balance, both must be equal. As in the normal Metropolis–Hastings rule, we get this with
+
+$$
+\alpha_2 = \min\!\left(1,\; \frac{\pi(y_2)\; g_1(y_1 \mid y_2)\, \big(1 - \alpha_1(y_2, y_1)\big)}{\pi(q)\; g_1(y_1 \mid q)\, \big(1 - \alpha_1(q, y_1)\big)}\right) .
+$$
+
+The density $g_2$ of the second step is symmetric, so it cancels. The logarithm of this formula is `log_a2` in the code.
+
+If the two flows are equal for every $y_1$, then their sum over all $y_1$ is equal as well. $\square$
+
+<Aside type="note">
+One special case is interesting. If $\pi(y_1) \ge \pi(y_2)$, then $y_1$ would always have been accepted from $y_2$. So the way back is impossible, and $\alpha_2 = 0$. In the code, this happens by itself: `log1m_exp(0)` is $-\infty$.
+</Aside>
+
+## How good is it?
+
+We ran it on `x ~ normal(3, 2)` with different step sizes, and compared it with a random walk with the same `eps`. Here `shrink` is 10, with 40,000 draws:
+
+| `eps` | Random walk: ESS | Second chance: ESS |
+| --- | --- | --- |
+| 2 | 5,089 | 5,315 |
+| 5 | 9,383 | 10,120 |
+| 10 | 6,177 | 8,265 |
+| 50 | 1,335 | **10,467** |
+
+If the step size is good, the second chance changes little. If it is far too large, it saves the sampler: at 50, almost all bold steps fail, and the careful ones do the work.
+
+It costs up to two evaluations per step instead of one. At `eps = 5`, it gives 161 effective draws for 1,000 evaluations, and the random walk 235. So with a well-chosen step size, the simple kernel is more efficient.
+
+And what about the two peaks at 5 and −5, with `eps = 10` and `shrink = 5`? The kernel finds both, with 70% above 0. So a single kernel makes the far jumps and the small steps, for which we used [`seq` and two kernels](/lapkernel/combine/combining/) before. But the far jumps do the main work here: a random walk with `eps = 10` alone finds both peaks, too.
+
+## When to use it
+
+- **You do not know the right step size**, or it is different in different regions. The bold step suits the wide regions, and the careful one the narrow ones.
+- **Two scales at once**: far jumps and local moves, in one kernel.
+- **The second try can be something completely different**, for example a step with the gradient. This is a good exercise: what has to change in `there` and `back`?
+
+If warmup can find a good step size, you do not need a second chance.
+
+## A little history
+
+Luke Tierney and Antonietta Mira published this method in 1999. The idea behind it came from a theorem by Peskun from 1973: of two samplers with the same suggestions, the one that **stays in the same place less often** is better. So Tierney and Mira asked how to avoid staying.
+
+In 2006, a group around Heikki Haario in Finland combined the second chance with a step size that learns during the run. They called it *DRAM* (Delayed Rejection Adaptive Metropolis). The two parts help each other: if the learned step size is bad at the beginning, the second chance keeps the chain moving, and so there is something to learn from. This is
+useful for models that are expensive programs without a gradient.
+
+## Further reading
+
+- L. Tierney and A. Mira (1999). *Some Adaptive Monte Carlo Methods for Bayesian Inference.* Statistics in Medicine 18.
+- H. Haario, M. Laine, A. Mira and E. Saksman (2006). *DRAM: Efficient Adaptive MCMC.* Statistics and Computing 16.
+- P. H. Peskun (1973). *Optimum Monte-Carlo Sampling Using Markov Chains.* Biometrika 60(3).

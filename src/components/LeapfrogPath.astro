@@ -1,0 +1,95 @@
+---
+// A leapfrog path, for lapkernel/write/leapfrog.mdx. Calculated here, not
+// drawn by hand: normal posterior with correlation 0.8, eps = 0.3, 8 steps.
+const rho = 0.8;
+const grad = (q: number[]) => {
+	const k = 1 / (1 - rho * rho);
+	return [-k * (q[0] - rho * q[1]), -k * (q[1] - rho * q[0])];
+};
+const eps = 0.3;
+let q = [-1.5, -0.9];
+let p = [-0.5, 1.1];
+const path = [q];
+for (let i = 0; i < 8; i++) {
+	let g = grad(q);
+	p = [p[0] + (eps / 2) * g[0], p[1] + (eps / 2) * g[1]];
+	q = [q[0] + eps * p[0], q[1] + eps * p[1]];
+	g = grad(q);
+	p = [p[0] + (eps / 2) * g[0], p[1] + (eps / 2) * g[1]];
+	path.push(q);
+}
+const x = (v: number) => 320 + v * 85;
+const y = (v: number) => 165 - v * 62;
+// Contours: the circle of radius r, sheared into the correlated normal.
+const contour = (r: number) =>
+	'M' +
+	Array.from({ length: 73 }, (_, i) => {
+		const t = (i / 72) * 2 * Math.PI;
+		const a = r * Math.cos(t);
+		const b = rho * a + Math.sqrt(1 - rho * rho) * r * Math.sin(t);
+		return `${x(a).toFixed(1)},${y(b).toFixed(1)}`;
+	}).join('L');
+const end = path[path.length - 1];
+---
+
+<figure class="leap not-content">
+	<svg viewBox="0 0 640 330" role="img" aria-label="Contours of a posterior with two related parameters. A path of eight short straight pieces bends through it, from the point q to the point q_new on the other side.">
+		{[0.6, 1.2, 1.8, 2.4].map((r) => <path d={contour(r)} class="contour" />)}
+		<polyline points={path.map((v) => `${x(v[0]).toFixed(1)},${y(v[1]).toFixed(1)}`).join(' ')} class="path" />
+		{path.slice(1, -1).map((v) => <circle cx={x(v[0])} cy={y(v[1])} r="4" class="dot" />)}
+		<circle cx={x(path[0][0])} cy={y(path[0][1])} r="6.5" class="start" />
+		<circle cx={x(end[0])} cy={y(end[1])} r="6.5" class="dot" />
+		<text x={x(path[0][0]) - 13} y={y(path[0][1]) + 18} text-anchor="end">q</text>
+		<text x={x(end[0]) + 13} y={y(end[1]) + 5}>q_new</text>
+	</svg>
+	<figcaption>One path with eight leapfrog steps. The lines in the background show the posterior, like the lines of height on a map.</figcaption>
+</figure>
+
+<style>
+	.leap {
+		--mark: #8b5cf6;
+		margin: 1.5rem 0;
+	}
+	:global([data-theme='light']) .leap {
+		--mark: #6d28d9;
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.contour {
+		fill: none;
+		stroke: var(--sl-color-gray-4);
+		stroke-width: 1.25;
+	}
+	.path {
+		fill: none;
+		stroke: var(--mark);
+		stroke-width: 2;
+	}
+	.dot {
+		fill: var(--mark);
+		stroke: var(--sl-color-bg);
+		stroke-width: 2;
+	}
+	.start {
+		fill: var(--sl-color-bg);
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	text {
+		fill: var(--sl-color-white);
+		font-size: 15px;
+		font-weight: 600;
+		paint-order: stroke;
+		stroke: var(--sl-color-bg);
+		stroke-width: 4px;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+</style>

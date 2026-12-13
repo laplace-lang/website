@@ -1,0 +1,140 @@
+---
+title: "Multiple-try Metropolis"
+description: "A kernel that makes several suggestions at once and prefers the good ones."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A random walk has a dilemma. Small steps are accepted, but do not get far. Large steps would get far, but are rejected.
+
+**Multiple-try Metropolis** makes not one, but several large steps at the same time. Most of them are bad. But if there are enough, one of them may be good.
+
+## The idea
+
+In each step:
+
+1. Make `K` suggestions around the current position, for example 5.
+2. Choose **one** of them at random, where better points are chosen more often.
+3. Accept or reject this one.
+
+The third part needs some care. We have chosen the best out of five. That is an unfair advantage for the new point, and the correction has to make up for it.
+
+The solution is to play the same game in the other direction. We ask: *"If I were at the new point, and made 5 suggestions from there, how good would they be?"* Then we compare the two groups.
+
+## The code
+
+```lapkernel title="multiple_try.lapkernel"
+kernel multiple_try {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.4);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    int<lower=2> K = 5;
+  }
+  step {
+    vector[dim] scale = eps * sqrt(m);
+
+    // 1. K candidates around q
+    matrix[dim, K] y;
+    vector[K] lp_y;
+    for (k in 1:K) {
+      y = set_col(y, k, q + scale .* std_normal_rng(dim));
+      lp_y[k] = log_density(col(y, k));
+    }
+
+    // 2. choose one of them: better points are more likely
+    int j = categorical_logit_rng(lp_y);
+    vector[dim] q_new = col(y, j);
+
+    // 3. the way back: K - 1 candidates around q_new, and q itself
+    vector[K] lp_back;
+    for (k in 1:(K - 1)) {
+      lp_back[k] = log_density(q_new + scale .* std_normal_rng(dim));
+    }
+    lp_back[K] = lp;
+
+    // 4. accept or reject
+    real log_ratio = log_sum_exp(lp_y) - log_sum_exp(lp_back);
+    propose(q_new, log_ratio - (lp_y[j] - lp));
+  }
+}
+```
+
+### Piece by piece
+
+**1. The candidates.** We need a list of `K` points. A kernel has no arrays of vectors with a fixed size, so we use a matrix with one point in each column. `set_col(y, k, ...)` puts a point into column `k`. `lp_y` contains the log density of each one.
+
+**2. The choice.** `categorical_logit_rng(lp_y)` gives a number from 1 to `K`. Candidate $k$ is chosen with probability
+
+$$
+\frac{e^{\ell(y_k)}}{\sum_{i=1}^{K} e^{\ell(y_i)}} = \frac{\pi(y_k)}{\sum_{i=1}^{K} \pi(y_i)} .
+$$
+
+So a point that is twice as plausible is chosen twice as often.
+
+**3. The way back.** From the new point, we make `K - 1` candidates. The last place in this group belongs to the old position `q`, because coming back to it must be possible.
+
+**4. The decision.** The correct rule compares the sums of both groups:
+
+$$
+\alpha = \min\!\left(1,\; \frac{\pi(y_1) + \dots + \pi(y_K)}{\pi(y_1^*) + \dots + \pi(y_K^*)}\right),
+$$
+
+where $y_k^*$ are the candidates of the way back. `log_sum_exp` is the logarithm of such a sum.
+
+Now look at the last line. `propose` always adds $\ell(q') - \ell(q)$ by itself. But our rule does not contain this term. So we **subtract** it in the correction, and the two cancel. You can use this trick whenever you have your own rule, but still want to end with `propose`.
+
+## Why this gives the right answer
+
+We show that the flow from $q$ to $q'$ is as large as the flow back. Let $g(y \mid q)$ be the symmetric density of one suggestion.
+
+For the way from $q$ to $q'$, one of the $K$ candidates must be $q'$, and it must be chosen. Since each of the $K$ candidates could be this one, the flow is
+
+$$
+K\; \pi(q)\; g(q' \mid q)\; \int \frac{\pi(q')}{S}\, \min\!\left(1, \frac{S}{S^*}\right) \cdots
+= K\; \pi(q)\, \pi(q')\; g(q' \mid q) \int \min\!\left(\frac{1}{S}, \frac{1}{S^*}\right) \cdots
+$$
+
+Here, $S$ is the sum over the candidates around $q$ (including $q'$), and $S^*$ is the sum over those around $q'$ (including $q$). The integral goes over all the other candidates, which are drawn in the same way on both sides.
+
+Exchange $q$ and $q'$. Then $S$ and $S^*$ change places too, and $g$ is symmetric. The expression stays the same, so there is detailed balance. $\square$
+
+## How good is it?
+
+First, our model with two peaks at 5 and −5, with large steps of size 10 and 40,000 draws:
+
+| | Accepted | ESS | Evaluations | ESS per 1,000 evaluations |
+| --- | --- | --- | --- | --- |
+| Random walk | 19% | 3,733 | 40,000 | **93** |
+| `K = 2` | 31% | 5,917 | 120,000 | 49 |
+| `K = 5` | 51% | 11,616 | 400,000 | 29 |
+| `K = 20` | 75% | 17,524 | 1,600,000 | 11 |
+
+With more candidates, many more steps are accepted, and each draw is worth more. But each step costs about `2 K` evaluations: `K` for the candidates, and almost as many for the way back. If you count the cost, the simple random walk wins.
+
+With 10 independent normal parameters, it is the same. The best random walk that we tried gave 30 effective draws per 1,000 evaluations, and the best version with `K = 5` gave 9.
+
+This is an honest and important result. **A cleverer kernel is not always a better one.** Always compare the cost.
+
+## When to use it
+
+So why does this method exist? Because the candidates do not depend on each other. If a computer can evaluate 20 points **at the same time**, they take no longer than one. Then the column "ESS" counts, and not the last one. In LapKernel, the evaluations run one after the other, so you do not have this advantage.
+
+It can still be useful if
+
+- you want **few, but good draws**, for example because each one is stored and processed further, at a high cost,
+- a random walk **gets stuck** for a long time, because almost all suggestions are rejected.
+
+And it is a good starting point for your own ideas. The candidates do not have to come from the same distribution. Some could be near and others far away.
+
+## A little history
+
+In the simulation of molecules, there is an old problem. If you want to put a long chain molecule into a dense liquid, almost every random position overlaps with another molecule. So physicists and chemists began to try several orientations at once, and to choose a good one. Methods of this kind are called *orientational bias* and *configurational bias*.
+
+In 2000, Jun Liu, Faming Liang and Wing Hung Wong published a general form of this idea for statistics, with the name that we use today. They also showed how to combine it with other methods, such as a search along a line.
+
+With modern graphics cards, which can calculate thousands of points at the same time, there is new interest in such methods.
+
+## Further reading
+
+- J. S. Liu, F. Liang and W. H. Wong (2000). *The Multiple-Try Method and Local Optimization in Metropolis Sampling.* Journal of the American Statistical Association 95(449).
+- D. Frenkel and B. Smit. *Understanding Molecular Simulation.* Academic Press. Explains the methods from physics.

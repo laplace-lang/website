@@ -1,8 +1,152 @@
 ---
 title: "Doc comments"
-description: "Documenting library functions and reading docs with laplace doc."
+description: "How to look up what a library function does, and how to document your own."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Doc comment tags", "laplace doc pkg and laplace doc pkg::func", "What appears in editor hovers"]} />
+Library authors can write a short description above each function. Laplace reads these
+descriptions and shows them to you, so you do not have to open the library's files.
+
+## Looking something up
+
+To see what a library offers, give `laplace doc` its name:
+
+```sh
+laplace doc curves
+```
+
+```
+curves 0.1.0
+Growth curves for plants
+
+license     MIT
+authors     Ada Green
+
+functions
+  curves::gompertz  The height of a plant on each day, as a curve that slows down gradually.
+  curves::logistic  The height of a plant on each day, as an S-shaped curve.
+```
+
+You get one line for each public function. To read more about one of them, add its name:
+
+```sh
+laplace doc curves::logistic
+```
+
+```
+curves::logistic(t: vector, height: real, midpoint: real, speed: real) -> vector
+
+The height of a plant on each day, as an S-shaped curve.
+
+Math:
+  h(t) = \frac{H}{1 + e^{-s (t - m)}}
+
+Parameters:
+  t         The days.
+  height    The final height.
+  midpoint  The day on which the plant reaches half of its final height.
+  speed     How quickly the plant grows.
+
+Returns:
+  The height on each day, in the same unit as `height`.
+
+Example:
+  curves::logistic(day, 50, 20, 0.3)
+```
+
+The first line shows how to call the function: the name and type of each argument, and
+after the arrow, the type of the result.
+
+Run these commands inside a project that uses the library. They show the version that
+your project uses, and they work without an internet connection.
+
+### In the editor
+
+If you use the Laplace extension for VS Code, you do not need the command. Hold the mouse
+over `curves::logistic` in your model, and the same text appears, with the formula drawn
+properly.
+
+### As a web page
+
+You can also save the description of a function, or the overview of a library, as a web
+page. Formulas are drawn properly there too:
+
+```sh
+laplace doc curves::logistic --html -o logistic.html
+```
+
+## Documenting your own functions
+
+Write the description as a comment directly above the function. This is what the author of
+`curves` wrote:
+
+```laplacelib title="curves.laplacelib"
+// @laplace
+// @brief The height of a plant on each day, as an S-shaped curve.
+// @math h(t) = \frac{H}{1 + e^{-s (t - m)}}
+// @param t The days.
+// @param height The final height.
+// @param midpoint The day on which the plant reaches half of its final height.
+// @param speed How quickly the plant grows.
+// @return The height on each day, in the same unit as `height`.
+// @example curves::logistic(day, 50, 20, 0.3)
+pub vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(speed * (t - midpoint));
+}
+```
+
+It starts with `@laplace`, which tells Laplace that this comment is documentation and not
+an ordinary note. After that, each part begins with a word that has an `@` in front:
+
+| Write | To describe |
+| --- | --- |
+| `@brief` | What the function does, in one sentence |
+| `@param name` | One argument. Write one of these for each argument |
+| `@return` | What the function gives back |
+| `@example` | How to call it |
+| `@math` | The formula, in LaTeX |
+
+You can leave out any part you do not need. If you write only one, make it `@brief`,
+because it is the line people see when they look through your library.
+
+For Stan these are ordinary comments, so they never change what your code does.
+
+### Longer descriptions
+
+If a description does not fit on one line, continue on the next. Everything up to the
+next `@` word belongs together:
+
+```laplacelib
+// @laplace
+// @brief The height of a plant on each day, as an S-shaped curve.
+// @param midpoint The day on which the plant reaches half of its final height.
+//   This is also the day on which it grows fastest.
+```
+
+If you prefer, you can use a block comment instead. It means exactly the same:
+
+```laplacelib
+/**
+ * @laplace
+ * @brief The height of a plant on each day, as an S-shaped curve.
+ * @param t The days.
+ */
+```
+
+<Aside type="caution">
+Do not leave an empty line between the description and the function. Laplace would not
+know that they belong together, and the function would show up without a description.
+</Aside>
+
+## Good to know
+
+- **Laplace does not check your descriptions.** If you rename an argument, remember to
+  change its `@param` line as well. The same goes for the spelling of the `@` words: it is
+  `@return`, not `@returns`.
+- **Write one `@example` for each function.** If there are more, only the last is shown.
+- **Private functions are not shown.** You can still describe them for yourself and for
+  others who work on the library.
+- **Functions without a description still appear**, with their name and arguments only.
+- **Templates and macros cannot be looked up yet.** You can write a description above them
+  in the same way, but for now people have to read it in the library's file.

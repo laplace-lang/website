@@ -1,8 +1,207 @@
 ---
 title: "Statement macros"
-description: "@macro and @expand: expansion at one spot, with repetition."
+description: "How to repeat the same lines for several variables, with one line of code."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps } from '@astrojs/starlight/components';
 
-<Draft planned={["Defining a macro", "@expand in a model block", "each: repeating over a list", "Which blocks a macro may target"]} />
+Sometimes you need the same few lines for several variables. A **macro** writes them for
+you: you give it a list of names, and it writes the lines once for each name.
+
+Macros work a lot like [templates](/language/templates/), and they use the same `$` blanks.
+If you have not read that page yet, start there. This page is about what is different.
+
+## The problem
+
+You want to know what helps your beans grow, so you measure how much sun, water and plant
+food each pot gets. The model estimates one effect for each of the three.
+
+Afterwards you want to report two things about each effect: whether it is positive, and
+how big it is as a percentage of the usual height. In Stan you write:
+
+```stan
+generated quantities {
+  int sun_effect_positive = sun_effect > 0;
+  real sun_effect_percent = 100 * sun_effect / base;
+  int water_effect_positive = water_effect > 0;
+  real water_effect_percent = 100 * water_effect / base;
+  int food_effect_positive = food_effect > 0;
+  real food_effect_percent = 100 * food_effect / base;
+}
+```
+
+The same two lines appear three times, and only the name changes. A function cannot help,
+because a function cannot create new variables in your model.
+
+## Using a macro
+
+With a macro, it takes one line:
+
+```laplace title="effects.laplace" {29}
+library {
+  import report
+}
+
+data {
+  int<lower=1> N;
+  vector[N] sun;
+  vector[N] water;
+  vector[N] food;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> base;
+  real sun_effect;
+  real water_effect;
+  real food_effect;
+  real<lower=0> sigma;
+}
+
+model {
+  base ~ normal(50, 20);
+  {sun_effect, water_effect, food_effect} ~ normal(0, 5);
+  sigma ~ normal(0, 5);
+  cm ~ normal(base + sun_effect * sun + water_effect * water + food_effect * food, sigma);
+}
+
+generated quantities {
+  @expand report::effect([sun_effect, water_effect, food_effect], base);
+}
+```
+
+Here are the parts of that line:
+
+| Part | Meaning |
+| --- | --- |
+| `@expand` | Write the lines of a macro here. |
+| `report::effect` | The library and the name of the macro. |
+| `[sun_effect, water_effect, food_effect]` | The list. The lines are written once for each name in it. |
+| `base` | An ordinary value. It is the same every time. |
+
+A list always goes in square brackets, even if it has only one name in it: `[sun_effect]`.
+
+Unlike `@use`, which goes outside of the blocks, `@expand` goes **inside** a block. The
+new lines appear exactly where you wrote it.
+
+<Aside type="caution">
+Always put `@expand` on a line of its own. Laplace 0.5.0 replaces the whole line, so
+anything you write in front of it on the same line is lost, without a warning.
+</Aside>
+
+## What Laplace generates
+
+```stan title="build/effects.stan"
+generated quantities {
+  // begin @expand report::effect -- effects.laplace:29
+  int sun_effect_positive = sun_effect > 0;
+  real sun_effect_percent = 100 * sun_effect / base;
+  int water_effect_positive = water_effect > 0;
+  real water_effect_percent = 100 * water_effect / base;
+  int food_effect_positive = food_effect > 0;
+  real food_effect_percent = 100 * food_effect / base;
+  // end @expand report::effect
+}
+```
+
+These are the same six lines as before, with a comment that says where they came from. If
+you add a fourth effect to the model, you only have to add its name to the list.
+
+## Writing a macro
+
+Like templates, macros live in a `.laplacelib` file:
+
+```laplacelib title="report.laplacelib"
+pub @macro effect(each $name: ident, $base: expr) : stmt in generated quantities {
+  int ${name}_positive = $name > 0;
+  real ${name}_percent = 100 * $name / $base;
+}
+```
+
+The blanks are the ones you know from templates: `ident` for a name, `expr` for a value,
+and `${name}_percent` to build a longer name. Three things are new.
+
+<Steps>
+
+1. **`each` marks the list.**
+
+   ```laplacelib
+   each $name: ident
+   ```
+
+   This says that `$name` is filled in with a list, and that the macro repeats for every
+   item in it. A macro can have one list at most. If you leave out `each`, the macro
+   writes its lines just once.
+
+2. **`: stmt` says what the macro makes.**
+
+   `stmt` is short for statement, which is a line of code that ends in `;`. At the moment
+   this is the only choice, but you still have to write it.
+
+3. **`in` says where the macro can be used.**
+
+   ```laplacelib
+   in generated quantities
+   ```
+
+   Write the name of the block. If the macro makes sense in more than one, separate them
+   with commas: `in transformed data, generated quantities`.
+
+</Steps>
+
+Between the curly brackets, write the lines themselves. You do not write a block around
+them, as you do in a template, because the macro is already used inside one.
+
+### Why you have to name the block
+
+Not every line is allowed in every block. For example, a line with `~` only belongs in the
+`model` block. Because the macro says where it can be used, Laplace can catch mistakes on
+both sides.
+
+If someone uses your macro in the wrong place, they see this:
+
+```
+error: macro `report::effect` cannot be expanded in `model`
+  --> effects.laplace:26:3
+  help: it declares `in generated quantities`
+```
+
+And if you, as the author, name a block where the lines could never work, Laplace tells
+you as well. Here a macro with a `~` line says that it can be used in
+`generated quantities`:
+
+```
+error: macro `same_prior` cannot be expanded in `generated quantities`: a `~` statement is not legal in `generated quantities`, and `$name ~ $prior` is in its body
+  --> report.laplacelib:2:3
+  help: drop `generated quantities` from the `in` list, or move that statement out of the body
+```
+
+## The same rules as for templates
+
+- Every variable a macro declares needs a name from an `ident` blank.
+- A macro cannot use the model's variables directly. It has to ask for them with a blank.
+  This is why our macro asks for `$base`.
+- If a macro creates a name that already exists, Laplace stops and shows you both places.
+- A macro can call the functions of its own library, including private ones.
+
+The [templates page](/language/templates/#two-rules-for-writing-templates) explains the
+reasons.
+
+## What to watch out for
+
+- **The list cannot be empty.** A line that does nothing is probably a mistake, so Laplace
+  asks you to remove it.
+- **Laplace does not look for repeated names in a list.** In the `model` block, writing the
+  same name twice gives that variable its prior twice, which changes your results.
+- **Macros only work in libraries.** You cannot write a `@macro` in a model.
+
+## Function, macro or template?
+
+You now know all three ways to reuse code in Laplace. Choose the simplest one that does
+the job:
+
+| You want to reuse | Use |
+| --- | --- |
+| A calculation | A function |
+| A few lines inside one block, perhaps for several variables | A macro |
+| Code that belongs together but is spread over several blocks | A template |

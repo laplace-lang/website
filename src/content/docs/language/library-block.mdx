@@ -1,8 +1,148 @@
 ---
 title: "The library block and imports"
-description: "Declaring what a model or library imports."
+description: "How to tell Laplace which libraries a model uses."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["The library { } block", "Import statements", "Imports in .laplacelib files", "Imports are private: no re-exports"]} />
+To use a library, list it in a `library { }` block at the top of your model:
+
+```laplace
+library {
+  import curves
+}
+```
+
+Now the model can call the functions in `curves`. This is the only new block
+Laplace adds. All the other blocks are the ones you know from Stan.
+
+## Importing more than one library
+
+Write one `import` on each line. Here we add a second library, `noise`, which has
+a distribution that copes well with outliers:
+
+```laplace title="beans.laplace" {3}
+library {
+  import curves
+  import noise
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ noise::robust(
+    curves::logistic(day, height, midpoint, speed),
+    sigma
+  );
+}
+```
+
+The order of the imports does not matter. Comments are allowed inside the block,
+so you can note why you need each library.
+
+## Add first, then import
+
+Using a library takes two steps, and each does a different job:
+
+1. `laplace add` makes the library part of your **project**. You do this once.
+2. `import` makes it available in one **model**. You do this in every model that
+   uses it.
+
+If you forget the first step, Laplace tells you what to run:
+
+```
+error: `curves` is imported but not recorded in laplace.lock -- run `laplace add curves` first
+```
+
+If you forget the second, it tells you that too:
+
+```
+error: `noise::robust(` is called, but `noise` was not imported in the `library { }` block
+```
+
+<Aside type="note">
+Laplace copies every function of an imported library into the compiled file, even
+the ones you do not call. If you stop using a library, remove its `import` line to
+keep the result short.
+</Aside>
+
+## Asking for an exact version
+
+You can add a version number to an import:
+
+```laplace
+library {
+  import curves@0.1.0
+}
+```
+
+This does not download that version. It is a check: the model only compiles if
+your project is using exactly `curves` 0.1.0. If it uses another version, Laplace
+stops and tells you. This is useful when a model must not change, for example
+because its results are already in a paper.
+
+Most of the time you do not need it. `laplace.lock` already makes sure that everyone
+working on the project gets the same versions.
+
+## Libraries can import libraries
+
+A library can build on another library in the same way. This one, called `growth`,
+uses `curves`:
+
+```laplacelib title="growth.laplacelib"
+library {
+  import curves
+}
+
+pub vector percent_grown(vector t, real midpoint, real speed) {
+  return curves::logistic(t, 100, midpoint, speed);
+}
+```
+
+As a user of `growth`, you do not have to know about this. When you add `growth`,
+Laplace finds `curves` and includes it for you.
+
+## Imports are not passed on
+
+There is one rule to remember here. **You can only call libraries that you import
+yourself.**
+
+Say your model imports `growth`, and `growth` imports `curves`. Your model can call
+`growth::percent_grown`, but not `curves::logistic`:
+
+```laplace
+library {
+  import growth
+}
+
+generated quantities {
+  // This does not compile
+  vector[1] h = curves::logistic([1]', 50, 20, 0.3);
+}
+```
+
+```
+error: `curves::logistic(` is called, but `curves` was not imported in the `library { }` block
+```
+
+The rule protects your model. The author of `growth` may stop using `curves` one
+day, and your model should not break when that happens.
+
+If you want to use `curves` as well, add it and import it like any other library.
+Your model and `growth` will then share a single copy.

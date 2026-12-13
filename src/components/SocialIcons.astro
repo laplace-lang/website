@@ -1,0 +1,41 @@
+---
+// Adds the top-level section links to the header, before the social icons.
+// Starlight has no option for header links; this slot is also shown in the
+// mobile menu.
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+
+const path = Astro.url.pathname;
+const inGallery = path.startsWith('/gallery');
+const links = [
+	{ label: 'Docs', href: '/start/overview/', current: !inGallery && path !== '/' },
+	{ label: 'Gallery', href: '/gallery/', current: inGallery },
+];
+---
+
+<nav class="sections" aria-label="Sections">
+	{
+		links.map(({ label, href, current }) => (
+			<a href={href} aria-current={current ? 'true' : undefined}>
+				{label}
+			</a>
+		))
+	}
+</nav>
+<Default />
+
+<style>
+	.sections {
+		display: flex;
+		gap: 1.25rem;
+	}
+	.sections a {
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+		font-size: var(--sl-text-sm);
+		font-weight: 500;
+	}
+	.sections a:hover,
+	.sections a[aria-current] {
+		color: var(--sl-color-text-accent);
+	}
+</style>

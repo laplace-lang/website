@@ -1,0 +1,45 @@
+name: Gallery project
+description: Suggest a project built with Laplace for laplace-lang.org/gallery
+title: "Gallery: "
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Project name
+    validations:
+      required: true
+  - type: input
+    id: repository
+    attributes:
+      label: Link to the code
+      description: A public repository that others can run.
+    validations:
+      required: true
+  - type: textarea
+    id: authors
+    attributes:
+      label: Who should be credited?
+      description: Names as you want them shown, each with an optional link. This will be public.
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: What does it do?
+      description: The problem and the model, in a few sentences. The full explanation can come later.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What did Laplace make possible?
+      description: Is this something plain Stan cannot do, or something that would be much harder in it?
+    validations:
+      required: true
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Permission
+      options:
+        - label: I am an author of this project, and it may be shown on laplace-lang.org with the credits above.
+          required: true

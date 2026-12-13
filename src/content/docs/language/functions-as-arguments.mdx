@@ -1,8 +1,335 @@
 ---
 title: "Functions as arguments"
-description: "Higher-order functions through monomorphization."
+description: "How to write a function that takes another function, and what Laplace turns it into."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps } from '@astrojs/starlight/components';
 
-<Draft planned={["The func(...) -> T parameter syntax", "What the compiler generates", "Sized return types and @wait(f)", "Current restrictions"]} />
+In Laplace, you can pass a function to another function, the same way you pass a number
+or a vector. You cannot do this with your own functions in Stan, so this page takes it
+step by step.
+
+## The problem
+
+Suppose you want to know how fast a plant is growing on each day. You can estimate it
+from any growth curve: take the height a moment later, subtract the height a moment
+earlier, and divide by the time between them.
+
+For the logistic curve, the function looks like this:
+
+```stan
+vector logistic_rate(vector t, real height, real midpoint, real speed) {
+  real h = 0.001;
+  return (logistic(t + h, height, midpoint, speed)
+          - logistic(t - h, height, midpoint, speed)) / (2 * h);
+}
+```
+
+Now you want the same for the Gompertz curve. The calculation is identical. Only the
+name of the curve changes:
+
+```stan
+vector gompertz_rate(vector t, real height, real midpoint, real speed) {
+  real h = 0.001;
+  return (gompertz(t + h, height, midpoint, speed)
+          - gompertz(t - h, height, midpoint, speed)) / (2 * h);
+}
+```
+
+In Stan you need one copy for each curve. If you find a mistake, you have to correct it
+in every copy.
+
+## The solution
+
+In Laplace you write the calculation once, and let the curve be an argument:
+
+```laplace title="rates.laplace" {7, 9-10, 20-21}
+library {
+  import curves
+}
+
+functions {
+  vector growth_rate(vector t, real height, real midpoint, real speed,
+                     func(vector, real, real, real) -> vector curve) {
+    real h = 0.001;
+    return (curve(t + h, height, midpoint, speed)
+            - curve(t - h, height, midpoint, speed)) / (2 * h);
+  }
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+}
+
+generated quantities {
+  vector[N] with_logistic = growth_rate(day, 50, 20, 0.3, curves::logistic);
+  vector[N] with_gompertz = growth_rate(day, 50, 20, 0.3, curves::gompertz);
+}
+```
+
+There are three new things here, one for each group of highlighted lines. Let us look
+at them one at a time.
+
+## The syntax, piece by piece
+
+<Steps>
+
+1. **Say that you expect a function.** This is the last parameter of `growth_rate`:
+
+   ```laplace
+   func(vector, real, real, real) -> vector curve
+   ```
+
+   Read it from left to right:
+
+   | Part | Meaning |
+   | --- | --- |
+   | `func` | This parameter is a function. |
+   | `(vector, real, real, real)` | It takes a vector and three real numbers. |
+   | `-> vector` | It returns a vector. |
+   | `curve` | Inside `growth_rate`, we call it `curve`. |
+
+   In the brackets you write only the types, without names. The name comes at the very
+   end, as it does for any other parameter: first the type, then the name.
+
+2. **Call it.** Inside `growth_rate`, use `curve` like any other function:
+
+   ```laplace
+   curve(t + h, height, midpoint, speed)
+   ```
+
+   We do not know yet which curve this will be. We only know what goes in and what comes
+   out, and that is enough.
+
+3. **Pass a function.** When you call `growth_rate`, write the name of the function you
+   want:
+
+   ```laplace
+   growth_rate(day, 50, 20, 0.3, curves::logistic)
+   ```
+
+   Write just the name, with no brackets after it. `curves::logistic` is the function
+   itself, while `curves::logistic(...)` would be the result of calling it.
+
+</Steps>
+
+### More examples of function types
+
+| You write | The function you can pass |
+| --- | --- |
+| `func(real) -> real f` | Takes a real number, returns a real number |
+| `func(real, int) -> real f` | Takes a real number and an integer, returns a real number |
+| `func(vector, vector) -> matrix f` | Takes two vectors, returns a matrix |
+| `func(array[] real) -> real f` | Takes an array of real numbers, returns a real number |
+
+You can have more than one function parameter, and they can be anywhere in the list. We
+suggest putting them last, which makes the calls easier to read.
+
+## What Laplace generates
+
+Stan cannot pass your functions around, so Laplace does what you would have done by hand:
+it makes one copy of `growth_rate` for each curve you use.
+
+```stan title="build/rates.stan"
+// monomorphized: growth_rate with curve = curves__gompertz -- rates.laplace:6
+vector growth_rate__curves__gompertz(vector t, real height, real midpoint, real speed) {
+  real h = 0.001;
+  return (curves__gompertz(t + h, height, midpoint, speed)
+          - curves__gompertz(t - h, height, midpoint, speed)) / (2 * h);
+}
+
+// monomorphized: growth_rate with curve = curves__logistic -- rates.laplace:6
+vector growth_rate__curves__logistic(vector t, real height, real midpoint, real speed) {
+  real h = 0.001;
+  return (curves__logistic(t + h, height, midpoint, speed)
+          - curves__logistic(t - h, height, midpoint, speed)) / (2 * h);
+}
+```
+
+"Monomorphized" is the technical word for this: a general function was turned into a
+specific one. The comment says which function was filled in, and where the original is.
+
+Your calls now use the copies:
+
+```stan title="build/rates.stan"
+vector[N] with_logistic = growth_rate__curves__logistic(day, 50, 20, 0.3);
+vector[N] with_gompertz = growth_rate__curves__gompertz(day, 50, 20, 0.3);
+```
+
+Three things are worth knowing:
+
+- **It costs nothing when the model runs.** Stan sees ordinary functions, exactly as if
+  you had written each copy yourself.
+- **There are no repeated copies.** If you call `growth_rate` ten times with the same
+  curve, you get one copy.
+- **The original disappears.** `growth_rate` itself is not in the compiled file. If you
+  never call it, nothing is generated.
+
+## Which functions can you pass?
+
+**A function you wrote in the model.** For example, add a straight line to the
+`functions { }` block:
+
+```laplace
+vector line(vector t, real height, real midpoint, real speed) {
+  return height * (0.5 + speed * (t - midpoint));
+}
+```
+
+and pass it by its name: `growth_rate(day, 50, 20, 0.01, line)`.
+
+**A public function from a library you import**, such as `curves::logistic`.
+
+**Not a function that is built into Stan**, such as `exp`. Wrap it in a small function of
+your own, and pass that:
+
+```laplace
+real my_exp(real x) {
+  return exp(x);
+}
+```
+
+### The types must match
+
+The function you pass has to take and return exactly what the parameter asks for. If it
+does not, Laplace shows you both sides. Here, `half` takes a single real number:
+
+```
+error: `half` does not match the shape `growth_rate`'s parameter `curve` declares, `func(vector, real, real, real) -> vector`
+  --> rates.laplace:22:18
+  help: `half` is `func(real) -> real`
+```
+
+### The function only sees what it is given
+
+A common question is how the curve gets its `height`, `midpoint` and `speed`. The answer
+is that `growth_rate` hands them over. It receives them as ordinary arguments, and
+passes them on each time it calls `curve`.
+
+If the function you pass needs a value, then the function that calls it must take that
+value too, and pass it along.
+
+## Using this in a library
+
+Functions that take functions are most useful in a library, where many people can
+use them with their own functions. There is nothing new to learn. In a `.laplacelib` file,
+write `pub` in front as usual:
+
+```laplacelib title="growth.laplacelib"
+pub vector growth_rate(vector t, real height, real midpoint, real speed,
+                       func(vector, real, real, real) -> vector curve) {
+  real h = 0.001;
+  return (curve(t + h, height, midpoint, speed)
+          - curve(t - h, height, midpoint, speed)) / (2 * h);
+}
+```
+
+A model can then call `growth::growth_rate(day, 50, 20, 0.3, line)` with its own `line`.
+The author of the library never has to know that `line` exists.
+
+## When the result has an unknown size
+
+<Aside type="tip">
+This part is mainly for library authors. Skip it until you need it.
+</Aside>
+
+Sometimes you want to keep the result of the function in a variable. If it is a number,
+that is easy:
+
+```laplace
+real y = f(x);
+```
+
+If it is a vector, there is a problem. Stan wants to know the size of every vector you
+declare, and you do not know how long the result of `f` will be. It depends on which
+function is passed.
+
+Laplace solves this in two parts.
+
+**Part one: the function you pass says how big its result is.** Write the size in its
+return type. Here, `height_and_rate` always returns two numbers:
+
+```laplace
+vector[2] height_and_rate(real t, real height, real midpoint, real speed) {
+  real p = inv_logit(speed * (t - midpoint));
+  return [height * p, height * speed * p * (1 - p)]';
+}
+```
+
+Stan does not allow a size there. Laplace uses it, and then removes it from the compiled
+file. Laplace does not check that the size is right, so make sure that it is.
+
+**Part two: the function that receives it uses `@wait`.** Read `@wait(f)` as "whatever
+type `f` returns". The name is a reminder that the type has to wait until we know which
+function `f` is.
+
+```laplace {3, 5}
+matrix over_time(vector t, real height, real midpoint, real speed,
+                 func(real, real, real, real) -> vector f) {
+  matrix[num_elements(t), @wait(f).size] result;
+  for (i in 1:num_elements(t)) {
+    @wait(f) row = f(t[i], height, midpoint, speed);
+    result[i] = row';
+  }
+  return result;
+}
+```
+
+This function calls `f` once for each day and collects the answers in a table, with one
+row for each day. When you call it with `height_and_rate`, Laplace fills in the size:
+
+```stan {2, 4}
+matrix over_time__height_and_rate(vector t, real height, real midpoint, real speed) {
+  matrix[num_elements(t), 2] result;
+  for (i in 1:num_elements(t)) {
+    vector[2] row = height_and_rate(t[i], height, midpoint, speed);
+    result[i] = row';
+  }
+  return result;
+}
+```
+
+These are the forms you can use:
+
+| You write | You get |
+| --- | --- |
+| `@wait(f)` | The whole type, such as `vector[2]` |
+| `@wait(f).size` | The length of a vector, such as `2` |
+| `@wait(f).rows`, `@wait(f).cols` | The number of rows or columns of a matrix |
+
+If the function you pass does not say its size, Laplace tells you what to add:
+
+```
+error: `over_time` needs the return size of `height_and_rate` (used via `@wait(f)`)
+  --> table.laplace:24:24
+  help: annotate the return type, e.g. `vector[2] height_and_rate(...)`
+```
+
+## What you cannot do yet
+
+- **Only call it.** Inside `growth_rate`, you can call `curve` but do nothing else with
+  it. You cannot store it in a variable or pass it on to another function, and that
+  includes Stan's own `integrate_1d` and the ODE solvers.
+- **One level only.** A function that takes a function cannot call another one that does,
+  cannot call itself, and cannot be passed as an argument.
+- **No arrays as a result.** The function you pass can take arrays, but it has to return a
+  number, a vector, a row vector or a matrix.
+- **No distributions.** Functions whose names end in `_lpdf` or `_lpmf` cannot be passed,
+  and cannot take a function themselves.
+
+There is one more case to watch out for. Do not put one such call directly inside
+another:
+
+```laplace
+// Does not work: one call inside the other
+real y = twice(twice(1, add_one), double_it);
+```
+
+Use a variable for the first result instead:
+
+```laplace
+// Works
+real x = twice(1, add_one);
+real y = twice(x, double_it);
+```

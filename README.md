@@ -23,4 +23,23 @@ npm run build     # static site in dist/
 - `src/styles/theme.css` — colours and fonts.
 - `src/components/Draft.astro` — placeholder for pages not written yet.
 
+## Gallery
+
+Each project on `/gallery/` is one page, `src/content/docs/gallery/<project>.mdx`,
+listed automatically from its frontmatter:
+
+```yaml
+title: Project name
+description: One sentence, shown on the card.
+gallery:
+  authors:
+    - name: Full Name
+      url: https://example.org   # optional
+  repository: https://github.com/user/project
+  features: [Custom sampler, JAX backend]
+  added: 2026-12-13
+```
+
+Start the page with the credits: `<GalleryCredits {...frontmatter.gallery} />`.
+
 Maths: `$...$` and `$$...$$` render with KaTeX.

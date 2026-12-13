@@ -1,0 +1,74 @@
+---
+// The projects on /gallery/: every docs page with `gallery` frontmatter,
+// newest first. Shows an invitation while there are none.
+import { getCollection } from 'astro:content';
+
+const projects = (await getCollection('docs', ({ data }) => data.gallery && !data.draft)).sort(
+	(a, b) =>
+		b.data.gallery!.added.getTime() - a.data.gallery!.added.getTime() || a.id.localeCompare(b.id),
+);
+---
+
+<div class="not-content">
+	{
+		projects.length === 0 ? (
+			<div class="lp-draft">
+				<strong>The first project is on its way.</strong>
+				<p>We are building it ourselves. The next one could be yours.</p>
+			</div>
+		) : (
+			<ul class="projects">
+				{projects.map(({ id, data }) => (
+					<li class="card">
+						<a href={`/${id}/`}>{data.title}</a>
+						<p class="by">by {data.gallery!.authors.map((a) => a.name).join(', ')}</p>
+						<p>{data.description}</p>
+						<p class="tags">
+							{data.gallery!.features.map((f) => (
+								<span>{f}</span>
+							))}
+						</p>
+					</li>
+				))}
+			</ul>
+		)
+	}
+</div>
+
+<style>
+	.projects {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+		gap: 1rem;
+		list-style: none;
+		padding: 0;
+	}
+	.card {
+		border: 1px solid var(--sl-color-gray-5);
+		padding: 1.25rem;
+	}
+	.card a {
+		font-size: var(--sl-text-h4);
+		font-weight: 600;
+		color: var(--sl-color-white);
+		text-decoration: none;
+	}
+	.by {
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+		margin-bottom: 0.75rem;
+	}
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin-top: 0.75rem;
+	}
+	.tags span {
+		background: var(--sl-color-accent-low);
+		color: var(--sl-color-accent-high);
+		border-radius: 99rem;
+		padding: 0.1rem 0.6rem;
+		font-size: var(--sl-text-xs);
+	}
+</style>

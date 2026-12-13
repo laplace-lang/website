@@ -1,8 +1,162 @@
 ---
 title: "Visibility"
-description: "pub, private items, and exports for plain .stan packages."
+description: "How a library chooses which functions other people can use."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Private by default, pub makes an item public", "exports in the manifest for .stan packages", "Visibility applies to a name, not to one overload", "What a private-item error looks like"]} />
+A library decides which of its functions other people can use. Those functions are
+**public**. All the others are **private**: the library uses them itself, and nobody
+else can call them.
+
+This page is mostly for people who write libraries. If you only use them, all you
+need to know is that you can call the public functions and not the private ones.
+
+## Why not make everything public?
+
+A library often needs many small functions to do its work, but only a few of them are
+meant for you. By choosing which ones are public, the author decides exactly what the
+library offers.
+
+This helps everyone:
+
+- **The library is easier to use.** You see the five functions you need, not the
+  thirty it is built from. The names of the helpers do not get in your way.
+- **It is easier to understand.** The public functions are a clear description of what
+  the library does.
+- **It is easier to improve.** The author can rewrite the private parts at any time,
+  without breaking anyone's model.
+
+## Making a function public
+
+In a `.laplacelib` file, every function is private unless you write `pub` in front of
+it. Here is a bigger version of the `curves` library, with two public functions and
+one private:
+
+```laplacelib title="curves.laplacelib" "pub"
+// Private: only used inside this library
+vector scaled_time(vector t, real midpoint, real speed) {
+  return speed * (t - midpoint);
+}
+
+pub vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(scaled_time(t, midpoint, speed));
+}
+
+pub vector gompertz(vector t, real height, real midpoint, real speed) {
+  return height * exp(-exp(-scaled_time(t, midpoint, speed)));
+}
+```
+
+`logistic` and `gompertz` are two growth curves that people will want to use. Both
+need the same small calculation, so it has its own function, `scaled_time`. That
+function is a detail of how the library works, so it has no `pub`.
+
+Inside the library you call all of them in the same way, public or not.
+
+## Calling a private function
+
+If a model tries to use `scaled_time`, Laplace stops:
+
+```laplace title="beans.laplace"
+library {
+  import curves
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+}
+
+generated quantities {
+  vector[N] s = curves::scaled_time(day, 20, 0.3);
+}
+```
+
+```
+error: `curves::scaled_time` is private to package `curves`
+  --> beans.laplace:11:17
+  help: only items marked `pub` can be used outside their package. This build uses the installed `curves@0.1.0`; if a newer release made `scaled_time` public, run `laplace update curves`
+```
+
+If you need a private function from someone else's library, ask its author to make it
+public.
+
+## What should be public?
+
+When you are not sure, leave a function private. You can add `pub` later, and nothing
+breaks for anyone.
+
+The other direction is harder. Once a function is public, people use it in their
+models. If you then remove it, rename it or change its arguments, their models stop
+working. A private function you can change whenever you like.
+
+## Functions with the same name
+
+Stan lets you write several functions with one name, as long as their arguments are
+different. In a library, either all of them are public or none of them are:
+
+```laplacelib "pub"
+pub real grow(real t) {
+  return inv_logit(t);
+}
+
+pub vector grow(vector t) {
+  return inv_logit(t);
+}
+```
+
+If only one of them had `pub`, Laplace would report an error and ask you to make them
+the same.
+
+## Private functions in the compiled file
+
+Open the compiled Stan file and you will find the private functions there too. They
+have to be, because the public ones call them. The comment above each function says
+which kind it is:
+
+```stan title="build/beans.stan"
+// curves v0.1.0 (private) -- curves/curves.laplacelib:2
+// Private: only used inside this library
+vector curves__scaled_time(vector t, real midpoint, real speed) {
+  return speed * (t - midpoint);
+}
+```
+
+So private does not mean secret. You can always read how a library works. Private only
+means that the function is not part of what the library offers you.
+
+## Libraries made of plain Stan files
+
+A library can also contain ordinary `.stan` files. Stan has no `pub`, so in that case
+you list the public functions in the library's `laplace.toml`, under `exports`:
+
+```stan title="curves.stan"
+vector scaled_time(vector t, real midpoint, real speed) {
+  return speed * (t - midpoint);
+}
+
+vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(scaled_time(t, midpoint, speed));
+}
+```
+
+```toml title="laplace.toml" {3}
+name = "curves"
+version = "0.1.0"
+exports = ["logistic"]
+```
+
+Every function that is not in the list is private.
+
+<Aside type="note">
+Use `pub` for `.laplacelib` files and `exports` for `.stan` files. If you list a
+function from a `.laplacelib` file under `exports`, Laplace reports an error, so there
+is only ever one place to look.
+</Aside>
+
+## More than functions
+
+Libraries can also share [templates](/language/templates/) and
+[macros](/language/macros/). They follow the same rule: private unless you write `pub`
+in front.

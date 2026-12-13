@@ -32,6 +32,8 @@ export default defineConfig({
 			components: {
 				// Dark theme by default (see the component).
 				ThemeProvider: './src/components/ThemeProvider.astro',
+				// Docs and Gallery links in the header.
+				SocialIcons: './src/components/SocialIcons.astro',
 			},
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/laplace-lang/laplace' },
@@ -47,6 +49,8 @@ export default defineConfig({
 			],
 			expressiveCode: {
 				themes: ['github-dark-default', 'github-light-default'],
+				// No cut-off lines: error messages and signatures can be long.
+				defaultProps: { wrap: true },
 				shiki: {
 					langs: [
 						// `.stan` output is highlighted with the laplace grammar:
@@ -116,6 +120,7 @@ export default defineConfig({
 					items: ['backends/stan', 'backends/jax', 'backends/choosing'],
 				},
 				{ label: 'Examples', link: '/examples/' },
+				{ label: 'Gallery', link: '/gallery/' },
 				{
 					label: 'Reference',
 					collapsed: true,

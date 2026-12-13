@@ -3,6 +3,231 @@ title: "Blocks"
 description: "Giving different parameters different kernels."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["block", "rest", "Naming a block with as", "Why related parameters belong in the same block"]} />
+A model often has parameters of very different kinds. With **blocks**, you can divide them into groups, and move each group with
+the kernel that suits it.
+
+## An example where it matters
+
+In [Why custom samplers](/lapkernel/why/#an-example-with-two-peaks), we had one parameter with two peaks. NUTS never found the second one. Adding a
+random jump solved it.
+
+Real models have more than one parameter. So here is the same `x` again, together with 20 ordinary parameters:
+
+```stan title="many.stan"
+parameters {
+  real x;
+  vector[20] z;
+}
+
+model {
+  target += log_mix(0.7, normal_lpdf(x | 5, 1), normal_lpdf(x | -5, 1));
+  z ~ normal(0, 1);
+}
+```
+
+70% of the probability of `x` is near 5, and 30% is near −5. Let us try the sampler that worked before. It runs NUTS, and then a jump with
+`rwm`:
+
+```lapsampler title="all.lapsampler"
+sampler all_at_once {
+  kernel {
+    rest : seq(nuts(), rwm(step_size = 10));
+  }
+}
+```
+
+It fails. All draws of `x` are near 5, in all four chains.
+
+The reason is that `rest` means **all 21 parameters**. The jump tries to move all of them at once by about 10. This may be good for `x`, but it
+is terrible for the 20 values in `z`, which want to stay between −2 and 2. So every jump is rejected.
+
+We only want to jump with `x`. That is what a block is for:
+
+```lapsampler title="jumps.lapsampler"
+sampler jumps {
+  kernel {
+    block(x) : seq(nuts(), rwm(step_size = 10));
+    rest     : nuts();
+  }
+}
+```
+
+| | Draws with `x` above 0 (correct: 70%) | Jumps between the peaks |
+| --- | --- | --- |
+| `all.lapsampler` | 100% | 0 |
+| `jumps.lapsampler` | 69% | 262 |
+
+(Four chains with 1,000 draws each.)
+
+## How to write it
+
+A block line has the same form as the line with `rest`: first the parameters, then a colon, then the kernel.
+
+```lapsampler
+block(x) : seq(nuts(), rwm(step_size = 10));
+```
+
+> "The parameter `x` is moved by NUTS, and then by a random walk."
+
+In the brackets, you write the names of parameters, exactly as they are in the `parameters` block of your model. For several parameters, use commas:
+
+```lapsampler
+block(height, midpoint, speed) : nuts();
+```
+
+> "`height`, `midpoint` and `speed` are moved **together** by NUTS."
+
+**`rest`** stands for all parameters that are not in any block. It is always the last line.
+
+### What happens in one iteration
+
+Laplace goes through the lines from top to bottom. For our example, one iteration is:
+
+| Step | What moves | What stays where it is |
+| --- | --- | --- |
+| 1. `nuts()` | `x` | `z` |
+| 2. `rwm(step_size = 10)` | `x` | `z` |
+| 3. `nuts()` | `z` | `x`, with its **new** value |
+
+Then one draw with all parameters is saved, and the next iteration begins.
+
+### The rules
+
+Laplace checks these before it starts:
+
+**1. Every parameter belongs to exactly one block.** If you forget one, Laplace tells you which:
+
+```
+jumps.lapsampler:2:3: parameter(s) `z` are in no block (D2); add them to a block or end with `rest : <kernel>`
+```
+
+We recommend that you always end with `rest`. Then you cannot forget a parameter, even if you change the model later.
+
+**2. No parameter belongs to two blocks.** If you want to use two kernels for the same parameter, write one block and combine the kernels
+with [`seq`](/lapkernel/combine/combining/), as we did for `x`.
+
+**3. Only whole parameters.** If `z` is a vector, you can write `block(z)`, but not `block(z[1])`. If you need different kernels for
+different elements, split the vector into two parameters in the model.
+
+**4. Only parameters.** Transformed parameters and generated quantities are calculated from the parameters, so nothing has to move them.
+
+### Giving a block a name
+
+Each block has a name, which appears in the results. By default, it is made of the names of its parameters: `block(height, midpoint)` is called
+`height_midpoint`. With **`as`** you can choose a shorter one:
+
+```lapsampler title="beans/split.lapsampler"
+sampler split {
+  kernel {
+    block(height, midpoint, speed) as curve : nuts();
+    rest : adapt(rwm());
+  }
+}
+```
+
+The result files then contain columns such as `accept_stat_curve__` and `stepsize_curve__` for the first block, and `accept_stat_rest__` and
+`stepsize_rest__` for the rest. This way you can see how well each part works.
+
+The common columns, such as `accept_stat__`, are then `NaN`, because one number cannot describe two kernels. Only `divergent__` and the
+two columns for the cost still describe the whole iteration.
+
+## Why this gives the right answer
+
+Each line changes only some parameters, and does as if the others were fixed. Why is the result still correct for all of them together?
+
+Write $q = (b, r)$, where $b$ are the parameters in the block and $r$ are the others. The joint density can be split into two factors:
+
+$$
+\pi(b, r) = \pi(b \mid r)\; \pi(r) .
+$$
+
+The kernel $K_b$ of this block moves $b$ and keeps $r$. Suppose that, for every fixed $r$, it leaves the conditional density $\pi(b \mid r)$
+unchanged:
+
+$$
+\int \pi(b \mid r)\, K_b(b, b' \mid r)\, db = \pi(b' \mid r) .
+$$
+
+Then we multiply both sides by $\pi(r)$, which does not depend on $b$:
+
+$$
+\int \pi(b, r)\, K_b(b, b' \mid r)\, db = \pi(b', r) .
+$$
+
+So the step leaves the **joint** posterior unchanged too. And if each line does, then so do all of them one after the other: $\pi K_1 K_2 = \pi K_2 =
+\pi$. $\square$
+
+But how do we get a kernel for $\pi(b \mid r)$, if we only know the joint density? We already have it. For a fixed $r$,
+
+$$
+\log \pi(b' \mid r) - \log \pi(b \mid r) = \log \pi(b', r) - \log \pi(b, r),
+$$
+
+because $\log \pi(r)$ cancels. A kernel only uses such differences (and gradients, where the same term disappears). So any kernel can be used for any block, and
+you do not have to calculate conditional distributions by hand.
+
+This method is known as **Metropolis within Gibbs**.
+
+## Related parameters belong together
+
+Blocks have a price. When one block moves, the others have to stand still. If two parameters depend strongly on each other, then neither can go far
+while the other is fixed.
+
+We can calculate this for a simple case. Let $x$ and $y$ be normal with mean 0, variance 1 and correlation $\rho$, and put each one in its own block. Even if
+both kernels were perfect, and drew a completely new value each time, one iteration would be
+
+$$
+y' = \rho\, x + \sqrt{1 - \rho^2}\; z_1, \qquad
+x' = \rho\, y' + \sqrt{1 - \rho^2}\; z_2 .
+$$
+
+Insert the first equation into the second:
+
+$$
+x' = \rho^2 x + \text{noise} .
+$$
+
+So the new $x$ remembers the share $\rho^2$ of the old one. With $\rho = 0.5$, this is 25%, and is forgotten quickly. With $\rho = 0.99$, it is 98%, and the chain
+crawls. The effective sample size of this ideal sampler is
+
+$$
+N_{\text{eff}} = N \cdot \frac{1 - \rho^2}{1 + \rho^2} .
+$$
+
+Here is what we measured, with NUTS for each block, compared with NUTS for both parameters together. Each run has 40,000 draws:
+
+| Correlation $\rho$ | One block | Two blocks | Two blocks, if each kernel were perfect |
+| --- | --- | --- | --- |
+| 0 | 42,010 | 17,062 | 40,000 |
+| 0.5 | 25,163 | 11,216 | 24,000 |
+| 0.9 | 9,280 | 1,822 | 4,199 |
+| 0.99 | 4,713 | 206 | 402 |
+
+With a correlation of 0.99, two blocks are more than 20 times worse. The rule is therefore:
+
+<Aside type="tip" title="Rule of thumb">
+Put parameters that depend on each other in the **same** block. Only separate those that have little to do with each other.
+</Aside>
+
+To find out, run the model with NUTS once, and look at the correlations between the draws. In R, `pairs()` or `bayesplot::mcmc_pairs()` shows them.
+
+## Do I need blocks at all?
+
+Often not. If NUTS works well for your model, then splitting the parameters usually makes it **slower**. For the bean model, we compared `split.lapsampler` from
+above with plain NUTS, with 40,000 draws each:
+
+| | ESS of `sigma` | ESS of `height` | Evaluations of the model |
+| --- | --- | --- | --- |
+| `nuts` for everything | 16,762 | 15,298 | 212,844 |
+| `split.lapsampler` | 2,816 | 14,389 | 272,703 |
+
+The split version costs more and gives less. Note that each line costs a full evaluation of the model, even if it moves only one parameter.
+
+Blocks are the right tool when a part of your model needs **a different kind of move**, as in the example with the two peaks.
+
+## Next
+
+We have already used `seq` to run two kernels on the same block. The next page explains it, together with its relatives
+[`repeat` and `mix`](/lapkernel/combine/combining/).

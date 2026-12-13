@@ -3,6 +3,186 @@ title: "seq, repeat and mix"
 description: "Using several kernels on the same parameters."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["seq: one after the other", "repeat: several times", "mix: one at random", "Putting them inside each other"]} />
+Until now, the right side of a line was a single kernel, such as `nuts()`. But there can be several. Three words combine them:
+
+| You write | What happens in each iteration |
+| --- | --- |
+| `seq(k1, k2)` | First `k1`, then `k2`. Always both, always in this order. |
+| `repeat(5, k)` | `k`, five times |
+| `mix(1: k1, 3: k2)` | **One** of them, chosen at random. Here, `k2` is chosen three times as often as `k1`. |
+
+Here `k`, `k1` and `k2` stand for any kernel, such as `nuts()` or `adapt(rwm())`. The result of each is a kernel again, so you can use it everywhere a
+kernel is allowed.
+
+## `seq`: one after the other
+
+`seq` is short for *sequence*. You already know this example:
+
+```lapsampler
+block(x) : seq(nuts(), rwm(step_size = 10));
+```
+
+In every iteration, `nuts` moves `x` first. Then `rwm` starts **from the point where `nuts` stopped**, and tries a large jump. Only the final position is saved.
+
+You can list as many kernels as you like, with commas between them.
+
+**When to use it:** when the kernels do different jobs, and you want all of them each time. Here, one explores the neighbourhood, and the other looks further away.
+
+Two lines with different blocks also run one after the other. The difference is *what* they move:
+
+```lapsampler
+// The same parameter, moved twice:
+block(x) : seq(nuts(), rwm(step_size = 10));
+
+// Two different parameters, each moved once:
+block(x) : nuts();
+block(y) : rwm(step_size = 10);
+```
+
+## `repeat`: several times
+
+```lapsampler
+rest : repeat(5, adapt(rwm()));
+```
+
+The number comes first, then the kernel. `rwm` takes five steps, one after the other, and only the last position is saved.
+
+**When to use it:** when a kernel is cheap, but does not get far in one step. Let us take the bean model again, and split it into two blocks:
+
+```lapsampler title="beans/split.lapsampler" {4}
+sampler split {
+  kernel {
+    block(height, midpoint, speed) as curve : nuts();
+    rest : repeat(5, adapt(rwm()));
+  }
+}
+```
+
+`rest` is only `sigma` here. This is what the repetition changes, with 40,000 draws:
+
+| The line for `sigma` | ESS of `sigma` | Evaluations of the model |
+| --- | --- | --- |
+| `rest : adapt(rwm());` | 2,816 | 272,703 |
+| `rest : repeat(5, adapt(rwm()));` | 10,972 | 456,505 |
+
+`sigma` was the weak point of this sampler. With five steps instead of one, we get almost four times as many effective draws for it, at 1.7 times the cost.
+
+Compare this with `--thin 5`, which also saves only every fifth step. Thinning does so for **all** parameters. `repeat` does it only for the part that needs it.
+
+## `mix`: one at random
+
+```lapsampler
+rest : mix(1: rwm(step_size = 10), 3: adapt(mala()));
+```
+
+Before each kernel, there is a number and a colon. The number is the **weight**: how often this kernel is chosen, compared with the others.
+
+> "Each time, choose one at random: the jump with weight 1, or MALA with weight 3."
+
+Together, the weights are $1 + 3 = 4$. So the jump is chosen with probability $1/4$, and MALA with probability $3/4$. The weights do not have to be whole numbers, and you
+do not have to make them add up to 1. `mix(1: a, 3: b)` and `mix(0.25: a, 0.75: b)` mean the same.
+
+**When to use it:** when a kernel is useful but expensive or often rejected, so that you do not want it every time.
+
+Here is a comparison on the model with two peaks, with only the parameter `x`. Each run has 40,000 draws:
+
+| | Draws above 0 (correct: 70%) | Jumps between the peaks | Evaluations |
+| --- | --- | --- | --- |
+| `adapt(mala())` alone | 50% | 0 | 40,000 |
+| `seq(adapt(mala()), rwm(step_size = 10))` | 69% | 2,501 | 87,441 |
+| `mix(1: rwm(step_size = 10), 3: adapt(mala()))` | 71% | 617 | 41,769 |
+
+MALA alone never changes the peak. Its 50% only means that two of the four chains started on each side.
+
+Both combinations work. `mix` tries the jump in one of four iterations, so there are about a quarter of the jumps, for half of the cost. In this example, `seq` is the better
+choice, because the jump is what we need most. If the jumps were rarely needed, it would be the other way round.
+
+## Putting them inside each other
+
+Every combination is again a kernel, so you can nest them:
+
+```lapsampler
+rest : seq(
+  nuts(),
+  mix(1: rwm(step_size = 10), 4: rwm(step_size = 1))
+);
+```
+
+Read it from the outside to the inside:
+
+> "First NUTS. Then one random walk: a large jump in one of five cases, otherwise a small step."
+
+Such a plan can become hard to read. If you need more than two levels, there is often a simpler way. Split the parameters into more blocks first.
+
+## What is not allowed
+
+### `nuts` inside `mix`
+
+```
+jumps.lapsampler:3:19: nuts() cannot sit under mix(): it adapts for a fixed number of warmup steps, and mix() makes that number random
+```
+
+NUTS plans its learning in advance, so it has to know how many warmup steps it will get. With `mix`, this depends on chance. Put `nuts` beside the `mix` with
+`seq`, as in the example above, or use `adapt(hmc())` or `adapt(mala())` inside the `mix`.
+
+### `adapt` around a combination
+
+```
+split.lapsampler:4:12: adapt(): adapt() wraps a single kernel, not repeat(...); put adapt() around each kernel inside it
+```
+
+Each kernel learns its own step size, so `adapt` goes directly around the kernel:
+
+```lapsampler
+rest : adapt(repeat(5, rwm()));                 // wrong
+rest : repeat(5, adapt(rwm()));                 // right
+
+rest : adapt(seq(rwm(), mala()));               // wrong
+rest : seq(adapt(rwm()), adapt(mala()));        // right
+```
+
+### Blocks inside a combination
+
+A `block` belongs on the left side of a line, and cannot be inside `seq` or `mix`.
+
+## Why this gives the right answer
+
+Let $K_1$ and $K_2$ be kernels that leave the posterior unchanged: $\pi K_1 = \pi$ and $\pi K_2 = \pi$.
+
+**`seq`** is the product $K_1 K_2$:
+
+$$
+\pi K_1 K_2 = (\pi K_1) K_2 = \pi K_2 = \pi .
+$$
+
+**`repeat`** is the power $K^n$, which is the same thing with $n$ equal kernels.
+
+**`mix`** is the weighted average. With $p = w_1 / (w_1 + w_2)$:
+
+$$
+\pi \big(p\, K_1 + (1 - p)\, K_2\big) = p\, \pi K_1 + (1 - p)\, \pi K_2 = p\, \pi + (1 - p)\, \pi = \pi . \qquad \square
+$$
+
+So whatever you combine, **a combination of correct kernels is correct**. You cannot break anything with the order or the weights. You can only make the sampler
+faster or slower.
+
+There is one condition in the proof for `mix`: $p$ must be a constant. If the choice depended on the current position, for example "jump only when $x > 0$", the last step of the
+calculation would be wrong. This is why the weights are plain numbers, and not formulas.
+
+<Aside type="note">
+A combination can even be better than each of its parts. A large jump alone explores badly, and MALA alone never leaves its peak. Neither of them would give a useful result,
+but together they do. Only one of the kernels needs to be able to reach all places.
+</Aside>
+
+## Which one should I use?
+
+| You want | Use |
+| --- | --- |
+| Two kernels that do different jobs, both each time | `seq` |
+| More steps for a kernel that moves slowly | `repeat` |
+| A special move, but only sometimes | `mix` |
+| Different kernels for different parameters | [Blocks](/lapkernel/combine/blocks/) |
+
+Then measure it. [Comparing samplers fairly](/lapkernel/use/output/#comparing-samplers-fairly) shows how.

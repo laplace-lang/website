@@ -1,0 +1,166 @@
+---
+title: "All the words on one page"
+description: "Every special word of LapKernel, in one line each, with a link to its page."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+LapKernel looks like Stan, but it has words that Stan does not have. Use this page to look
+one up. Each word links to the page that explains it properly.
+
+The words belong to two kinds of files:
+
+- A **`.lapsampler`** file is a plan. It says which sampler moves which parameters.
+- A **`.lapkernel`** file describes how a single sampler moves. We call this a kernel.
+
+Most people only need the first kind.
+
+## Words in a `.lapsampler` file
+
+### The parts of the file
+
+| Word | What it is |
+| --- | --- |
+| [`sampler`](/lapkernel/combine/first/) | Starts the file and gives the sampler its name. |
+| [`library`](/lapkernel/share/packages/) | Imports kernels from a library, as in a model. |
+| [`kernel`](/lapkernel/combine/first/) | The plan itself: which kernel moves which parameters. |
+| [`warmup`](/lapkernel/combine/first/) | How many warmup steps to take (`iterations`). |
+| [`draws`](/lapkernel/combine/first/) | How many results to save (`iterations`), and if some should be skipped (`thin`). |
+| [`init`](/lapkernel/combine/init/) | Where the chains start. |
+| [`population`](/lapkernel/combine/population/) | Runs groups of chains that learn from each other. |
+| [`hessian`](/lapkernel/advanced/curvature/) | How second derivatives are calculated. |
+| [`target`](/backends/target/) | A model written in Laplace's own language, for the JAX backend. |
+
+### Choosing the parameters
+
+| Word | What it is |
+| --- | --- |
+| [`block(a, b)`](/lapkernel/combine/blocks/) | The parameters that a kernel moves together. |
+| [`rest`](/lapkernel/combine/blocks/) | All parameters that are not in a block. |
+| [`as`](/lapkernel/combine/blocks/) | Gives a block a name, which you then see in the results. |
+
+### Combining kernels
+
+| Word | What it is |
+| --- | --- |
+| [`seq(k1, k2)`](/lapkernel/combine/combining/) | Runs the kernels one after the other. |
+| [`repeat(n, k)`](/lapkernel/combine/combining/) | Runs the same kernel `n` times. |
+| [`mix(1: k1, 3: k2)`](/lapkernel/combine/combining/) | Picks one kernel at random each time. Here `k2` is picked three times as often. |
+| [`adapt(k)`](/lapkernel/combine/adapt/) | Lets warmup find good settings for a kernel. |
+| [`target_accept`](/lapkernel/combine/adapt/) | The share of steps that should be accepted, which `adapt` aims for. |
+
+### Starting points and populations
+
+| Word | What it is |
+| --- | --- |
+| [`optimize`](/lapkernel/combine/init/) | Starts each chain at a peak of the posterior. Its settings are `method`, `starts`, `iterations` and `on_failure`. |
+| [`metric = hessian`](/lapkernel/combine/init/) | Used together with `optimize`. It learns the scale of the parameters from the shape of the peak, and keeps it. With `hessian_adapt`, warmup improves it further. |
+| [`size`](/lapkernel/combine/population/) | How many chains are in a population. |
+| [`adapt = shared`](/lapkernel/combine/population/) | The chains of a population find their settings together. With `per_member`, each finds its own. |
+| [`init_jitter`](/lapkernel/combine/population/) | Spreads the starting points a little, so that no two are equal. |
+| [`shared_archive`](/lapkernel/combine/population/) | A collection of earlier points that the whole population can read. Its settings are `initial`, `thin` and `max`. |
+
+### For the JAX backend
+
+| Word | What it is |
+| --- | --- |
+| [`data`, `parameters`](/backends/target/) | The same as in Stan, but inside `target`. |
+| [`log_density`](/backends/target/) | The function that calculates the model's log density. |
+| [`batch(n)`](/backends/batches/) | Data that is read in small random parts of `n` observations. |
+| [`log_prior`, `log_likelihood`](/backends/batches/) | The two halves of the log density, needed when you use `batch`. |
+
+## Words in a `.lapkernel` file
+
+### The parts of the file
+
+| Word | What it is |
+| --- | --- |
+| [`kernel`](/lapkernel/write/first/) | Starts a kernel and gives it its name. |
+| [`tuning`](/lapkernel/write/tuning/) | Settings that the user of the kernel can change. |
+| [`step`](/lapkernel/write/first/) | What the kernel does each time. This is the only part you always need. |
+| [`state`](/lapkernel/advanced/memory/) | Values that the kernel remembers from one step to the next. |
+| [`init`](/lapkernel/advanced/memory/) | Runs once, before the first step. |
+| [`functions`](/lapkernel/write/language/) | Your own functions, as in Stan. |
+| [`uses population`](/lapkernel/advanced/population/) | This kernel reads the other chains of its population. |
+| [`uses batches`](/lapkernel/advanced/batches/) | This kernel reads a part of the data in each step. |
+| [`: jax`](/backends/jax/) | This kernel can also run on the JAX backend. `: jax(float32)` allows faster but less precise numbers. |
+
+### Where the chain is
+
+| Word | What it is |
+| --- | --- |
+| [`q`](/lapkernel/write/position/) | The current values of the parameters, as one vector. |
+| [`lp`](/lapkernel/write/position/) | The log density at `q`. Higher means more plausible. |
+| [`grad`](/lapkernel/write/position/) | The gradient at `q`. It points in the direction where `lp` rises fastest. |
+| [`dim`](/lapkernel/write/position/) | How many numbers are in `q`. |
+| [`metric`](/lapkernel/write/adapt/) | The scale of each parameter, learned during warmup. |
+
+### Looking at another point
+
+| Word | What it is |
+| --- | --- |
+| [`log_density(x)`](/lapkernel/write/position/) | The log density at `x`. |
+| [`log_density_grad(x)`](/lapkernel/write/position/) | The log density and the gradient at `x`. |
+| [`leapfrog(q, p, eps, steps, m)`](/lapkernel/write/leapfrog/) | Moves along the surface of the posterior, as NUTS and HMC do. |
+| [`log_density_hessian(x)`](/lapkernel/advanced/curvature/) | The log density, the gradient and the second derivatives at `x`. |
+| [`hessian_vector(x, v)`](/lapkernel/advanced/curvature/) | The second derivatives multiplied by `v`, which is cheaper. |
+
+### Ending a step
+
+| Word | What it is |
+| --- | --- |
+| [`propose(x, c)`](/lapkernel/write/ending/) | Suggests `x` as the next point. It is accepted or rejected at random, so that the result is correct. |
+| [`move(x)`](/lapkernel/write/ending/) | Goes to `x` without asking. |
+| [`stat("name", v)`](/lapkernel/write/adapt/) | Reports a number about this step, which warmup can aim for. |
+
+### Learning during warmup
+
+| Word | What it is |
+| --- | --- |
+| [`@adapt(step_size)`](/lapkernel/write/adapt/) | Warmup finds a good value for this step size. |
+| [`@adapt(metric)`](/lapkernel/write/adapt/) | Warmup learns the scale of each parameter. |
+| [`@adapt(trajectory_length)`](/lapkernel/write/adapt/) | Warmup finds how far to travel in one go. |
+| [`@warmup`](/lapkernel/advanced/memory/) | This value may only change during warmup. |
+| [`is_warmup`](/lapkernel/advanced/memory/) | 1 during warmup, and 0 afterwards. |
+| [`iteration`](/lapkernel/advanced/memory/) | How many steps this kernel has taken. |
+
+### Growing arrays
+
+| Word | What it is |
+| --- | --- |
+| [`array[] T`](/lapkernel/advanced/memory/) | An array that starts empty and can grow. With `array[<= N] T` it can hold at most `N` elements. |
+| [`append(a, x)`](/lapkernel/advanced/memory/) | Adds `x` at the end. |
+| [`size(a)`](/lapkernel/advanced/memory/) | How many elements there are. |
+
+### Only in a kernel that `uses population`
+
+| Word | What it is |
+| --- | --- |
+| [`others`](/lapkernel/advanced/population/) | The positions of the other chains, one per column. |
+| [`others_lp`](/lapkernel/advanced/population/) | Their log densities. |
+| [`n_others`](/lapkernel/advanced/population/) | How many there are. |
+| [`shared_archive`](/lapkernel/advanced/population/) | The earlier points that the population has collected. |
+| [`n_shared_archive`](/lapkernel/advanced/population/) | How many there are. |
+
+### Only in a kernel that `uses batches`
+
+| Word | What it is |
+| --- | --- |
+| [`log_density_grad_batch(x)`](/lapkernel/advanced/batches/) | The log density and the gradient at `x`, estimated from a part of the data. |
+| [`data_size`](/lapkernel/advanced/batches/) | How many observations there are in total. |
+| [`batch_size`](/lapkernel/advanced/batches/) | How many are read in each step. |
+
+<Aside type="note">
+Three words have two meanings. Which one is meant depends on where they stand:
+
+- **`adapt`**: `adapt(k)` in a `.lapsampler` file switches tuning on, and `@adapt` in a
+  `.lapkernel` file marks what can be tuned. Inside `population`, `adapt` says if the chains
+  tune together.
+- **`init`**: in a `.lapsampler` file it chooses where the chains start. In a `.lapkernel`
+  file it prepares the kernel's memory.
+- **`kernel`**: in a `.lapsampler` file it holds the plan. In a `.lapkernel` file it starts
+  the kernel itself.
+</Aside>
+
+Kernels can also use most of Stan's mathematical functions, such as `exp`, `sum` and
+`normal_lpdf`. They are listed in the [LapKernel reference](/reference/lapkernel/).

@@ -1,8 +1,192 @@
 ---
 title: "Laplace for Stan users"
-description: "What Laplace adds on top of Stan, and what stays exactly the same."
+description: "What stays the same, what is new, and how to move an existing project."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["Everything valid in Stan stays valid", "Side by side: the same model in Stan and in Laplace", "Imports instead of copy-pasted functions", "Templates and macros instead of boilerplate", "Migrating an existing project"]} />
+If you know Stan, you already know most of Laplace. This page shows what stays the same,
+what is new, and how to move an existing model over.
+
+## What stays the same
+
+- **The language.** All blocks, types, functions and distributions are Stan's. Laplace adds
+  to them and takes nothing away.
+- **The compiler.** Laplace writes a `.stan` file, and Stan compiles it as usual.
+- **The results.** Stan still does the sampling, so you get the same draws as from the same
+  model written by hand.
+- **Your tools.** cmdstanr, CmdStanPy, loo, bayesplot and the rest keep working, because
+  they only see a normal Stan model.
+
+## The same model twice
+
+Here is a model of several plants, each in its own pot. Every plant has its own final
+height, and the heights are related to each other. In Stan terms, this is a hierarchical
+model with a non-centred parameterization.
+
+Switch between the two versions:
+
+<Tabs>
+<TabItem label="Stan">
+
+```stan title="pots.stan" {1-5,16-18,24-26,29-31}
+functions {
+  vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+}
+
+data {
+  int<lower=1> N;
+  int<lower=1> P;
+  array[N] int<lower=1, upper=P> pot;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  vector[P] height_raw;
+  real height_mean;
+  real<lower=0> height_sd;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+transformed parameters {
+  vector[P] height = height_mean + height_sd * height_raw;
+}
+
+model {
+  height_raw ~ std_normal();
+  height_mean ~ normal(50, 20);
+  height_sd ~ normal(0, 10);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ normal(height[pot] .* logistic(day, 1, midpoint, speed), sigma);
+}
+```
+
+</TabItem>
+<TabItem label="Laplace">
+
+```laplace title="pots.laplace" {1-6}
+library {
+  import curves
+  import groups
+}
+
+@use groups::varying(height, P, normal(50, 20), normal(0, 10));
+
+data {
+  int<lower=1> N;
+  int<lower=1> P;
+  array[N] int<lower=1, upper=P> pot;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ normal(height[pot] .* curves::logistic(day, 1, midpoint, speed), sigma);
+}
+```
+
+</TabItem>
+</Tabs>
+
+The marked lines are the difference. In the Stan version you write the curve and the
+hierarchical part yourself. In the Laplace version they come from two libraries, `curves` and
+`groups`, and only your own model is left.
+
+We ran both versions with the same data and the same seed. **All draws were identical.**
+
+## What you do in Stan, and what you do in Laplace
+
+| What you want | In Stan | In Laplace |
+| --- | --- | --- |
+| Use a function again in another model | Copy it, or use `#include` | [Import a library](/language/library-block/) |
+| Know which version of a function you used | Keep notes | [The lock file](/language/project-layout/) records it |
+| Have two functions with the same name | Rename one of them | [Write `library::function`](/language/namespaces/) |
+| Keep a helper function to yourself | Not possible | [It is private](/language/visibility/) unless you write `pub` |
+| Give a function to another function | Only for built-ins such as `ode_rk45` | [Any function can do it](/language/functions-as-arguments/) |
+| Reuse a part that spans several blocks | Copy it into each block | [A template](/language/templates/) |
+| Write the same line for many variables | Write it many times | [A macro](/language/macros/) |
+| Look up what a function does | Read its source | [`laplace doc`](/language/doc-comments/) |
+| Use a sampler that Stan does not have | Use another program | [LapKernel](/lapkernel/why/) |
+
+## Two things that look different
+
+You will see these two signs in Laplace files:
+
+- **`::`** means "from this library". `curves::logistic` is the function `logistic` from the
+  library `curves`.
+- **`@`** at the start of a word means that Laplace does something while compiling. `@use`
+  adds a template to your model, and `@expand` adds a macro.
+
+## Moving an existing model
+
+You do not have to move everything at once. A Stan model is already a valid Laplace model, so
+you can start by changing nothing.
+
+<Steps>
+
+1. **Make a copy with the new ending.**
+
+   ```sh
+   cp model.stan model.laplace
+   ```
+
+2. **Build it.**
+
+   ```sh
+   laplace build model.laplace
+   ```
+
+   The result, `build/model.stan`, is exactly the same as your original. Use this file in R or
+   Python from now on.
+
+3. **Move your own functions into a library**, when you want to use them in more than one
+   model. Put them in a file that ends in `.laplacelib`, and write `pub` in front of the
+   functions that models may use. [Your first model](/start/first-model/) shows how.
+
+4. **Replace repeated parts** with templates and macros, one at a time.
+
+</Steps>
+
+After each step you can build the model and compare the new `.stan` file with the old one.
+If something has gone wrong, you will see it there.
+
+### What you may have to change
+
+Almost every model works without changes. There are two exceptions:
+
+- **Names with two underscores**, such as `my__function`. Laplace uses `__` in the names it
+  creates, so you cannot use it in yours. Laplace tells you where the name is, and you can
+  rename it to `my_function`. Stan's own names, such as `lp__` in the results, are not
+  affected.
+- **`#include`** still works, but Stan looks for the file starting from the `build` folder. Tell
+  it to look in your project instead. In cmdstanr this is
+  `cmdstan_model("build/model.stan", include_paths = ".")`. A better way is to move the
+  included functions into a library.
+
+## If you want to go back
+
+You can leave Laplace at any time. The file in `build/` is a complete and readable Stan model.
+Keep it, delete the `.laplace` file, and you are back to plain Stan.
+
+## Next step
+
+You now know what Laplace adds. The next section explains each part in detail, starting with
+[how a project is organised](/language/project-layout/).

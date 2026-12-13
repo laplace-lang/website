@@ -1,0 +1,157 @@
+---
+// The measurements and the fitted curve of start/first-model.mdx.
+// The curve is the posterior median of the height on each day and the band is the
+// 5% to 95% range, from the real fit on that page (logistic curve, seed 1).
+const measured: [number, number][] = [
+	[3, 1.4], [6, 2.2], [9, 4.1], [12, 9.2], [15, 15.9], [18, 23.1], [21, 33.8],
+	[24, 38.2], [27, 44.0], [30, 45.1], [33, 48.2], [36, 46.7], [39, 48.5],
+];
+const step = 1.5;
+const mid = [0.55,0.8,1.15,1.65,2.35,3.33,4.68,6.49,8.87,11.86,15.47,19.59,24.01,28.42,32.56,36.2,39.23,41.63,43.49,44.87,45.87,46.59,47.1,47.45,47.7,47.88,48,48.08,48.14];
+const low = [0.39,0.58,0.86,1.27,1.87,2.74,3.97,5.66,7.96,10.92,14.56,18.72,23.08,27.46,31.56,35.22,38.32,40.82,42.74,44.16,45.16,45.83,46.3,46.62,46.83,46.98,47.07,47.14,47.19];
+const high = [0.77,1.08,1.51,2.1,2.9,3.99,5.45,7.36,9.82,12.83,16.4,20.48,24.9,29.37,33.54,37.18,40.13,42.44,44.22,45.55,46.56,47.31,47.89,48.29,48.59,48.82,48.97,49.07,49.16];
+
+const x = (day: number) => 52 + (day / 42) * 568;
+const y = (cm: number) => 312 - (cm / 55) * 292;
+const at = (values: number[]) => values.map((v, i) => `${x(i * step).toFixed(1)},${y(v).toFixed(1)}`);
+const line = `M${at(mid).join('L')}`;
+const band = `M${at(high).join('L')}L${at(low).reverse().join('L')}Z`;
+---
+
+<figure class="bean not-content">
+	<div class="legend">
+		<span><i class="k-dot"></i>Your measurements</span>
+		<span><i class="k-line"></i>Fitted curve</span>
+		<span><i class="k-band"></i>90% range</span>
+	</div>
+	<svg viewBox="0 0 640 362" role="group" aria-label="Height of the plant in centimetres over 42 days. The measurements lie close to an S-shaped curve that levels off at about 48 cm.">
+		{[0, 10, 20, 30, 40, 50].map((v) => (
+			<>
+				<line class="grid" x1="52" x2="620" y1={y(v)} y2={y(v)} />
+				<text class="tick" x="42" y={y(v) + 4} text-anchor="end">{v}</text>
+			</>
+		))}
+		{[0, 7, 14, 21, 28, 35, 42].map((d) => (
+			<text class="tick" x={x(d)} y="333" text-anchor="middle">{d}</text>
+		))}
+		<text class="tick" x="336" y="356" text-anchor="middle">Day</text>
+		<text class="tick" x="52" y="10">Height (cm)</text>
+		<path class="band" d={band} />
+		<path class="curve" d={line} />
+		{measured.map(([d, cm]) => (
+			<g class="point" tabindex="0" role="img" aria-label={`Day ${d}: ${cm.toFixed(1)} cm`}>
+				<circle class="hit" cx={x(d)} cy={y(cm)} r="16" />
+				<circle class="dot" cx={x(d)} cy={y(cm)} r="5" />
+				<g class="tip" transform={`translate(${Math.max(x(d) - 40, 112)}, ${y(cm) - 44})`}>
+					<rect x="-56" y="0" width="112" height="28" rx="6" />
+					<text x="0" y="18" text-anchor="middle"><tspan class="strong">{cm.toFixed(1)} cm</tspan> day {d}</text>
+				</g>
+			</g>
+		))}
+	</svg>
+	<figcaption>The plant you measured, and the curve that the model found.</figcaption>
+</figure>
+
+<style>
+	.bean {
+		--curve: #8b5cf6;
+		margin: 1.5rem 0;
+	}
+	:global([data-theme='light']) .bean {
+		--curve: #6d28d9;
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+		overflow: visible;
+	}
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.25rem;
+		margin-bottom: 0.75rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.legend span {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.k-dot {
+		width: 0.6rem;
+		height: 0.6rem;
+		border-radius: 50%;
+		background: var(--sl-color-gray-1);
+	}
+	.k-line {
+		width: 1.1rem;
+		height: 2px;
+		background: var(--curve);
+	}
+	.k-band {
+		width: 1.1rem;
+		height: 0.7rem;
+		background: color-mix(in srgb, var(--curve) 28%, transparent);
+	}
+	.grid {
+		stroke: var(--sl-color-gray-5);
+		stroke-width: 1;
+		opacity: 0.6;
+	}
+	.tick {
+		fill: var(--sl-color-gray-3);
+		font-size: 13px;
+	}
+	.band {
+		fill: var(--curve);
+		opacity: 0.28;
+	}
+	.curve {
+		fill: none;
+		stroke: var(--curve);
+		stroke-width: 2;
+		stroke-linejoin: round;
+		stroke-linecap: round;
+	}
+	.hit {
+		fill: transparent;
+	}
+	.dot {
+		fill: var(--sl-color-gray-1);
+		stroke: var(--sl-color-black);
+		stroke-width: 2;
+	}
+	.point {
+		outline: none;
+	}
+	.point:is(:hover, :focus-visible) .dot {
+		r: 7;
+	}
+	.tip {
+		opacity: 0;
+		pointer-events: none;
+	}
+	.point:is(:hover, :focus-visible) .tip {
+		opacity: 1;
+	}
+	.tip rect {
+		fill: var(--sl-color-gray-6);
+		stroke: var(--sl-color-gray-5);
+	}
+	.tip text {
+		fill: var(--sl-color-gray-2);
+		font-size: 13px;
+	}
+	.strong {
+		fill: var(--sl-color-white);
+		font-weight: 600;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+</style>

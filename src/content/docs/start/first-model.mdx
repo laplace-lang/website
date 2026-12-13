@@ -4,6 +4,7 @@ description: "From an empty folder to a result, one step at a time."
 ---
 
 import { Aside, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
+import BeanPlot from '../../../components/BeanPlot.astro';
 
 On this page you build a complete Laplace project from nothing. You have measured a bean
 plant every three days, and you want to know how tall it will get and when it grows
@@ -246,6 +247,11 @@ Your numbers may differ a little in the last digits. Here is what they say:
 
 The column `rhat` (in Python, `R_hat`) shows if Stan has done its job properly. It should be
 very close to 1, and it is. You can ignore the row `lp__`.
+
+Here is the same result as a picture. The narrow band around the curve shows how certain the
+model is:
+
+<BeanPlot />
 
 **Congratulations, you have built and run your first Laplace model.**
 

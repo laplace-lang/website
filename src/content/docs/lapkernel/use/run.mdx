@@ -1,8 +1,219 @@
 ---
 title: "Running a sampler"
-description: "laplace sample, and how to choose a sampler and its settings."
+description: "How to run a model with laplace sample, choose a sampler, and read the results in R and Python."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace sample", "--sampler and --set", "Chains, warmup, draws and the seed", "Reading the results in R and Python"]} />
+`laplace sample` runs a model with the sampler of your choice. You do not have to change the model, and you
+do not have to write any code.
+
+You need two more things than for `laplace build`:
+
+- the program `laplace-sample` (see [Installation](/start/installation/#custom-samplers)),
+- a C++ compiler. If you can run Stan models, you already have one.
+
+## Your first run
+
+We use the bean model from [Your first model](/start/first-model/). The data has to be in a JSON file. Create it
+next to the model:
+
+```json title="beans/plant.json"
+{
+  "N": 13,
+  "day": [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39],
+  "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5]
+}
+```
+
+(In R, `cmdstanr::write_stan_json(plant, "plant.json")` writes such a file from a list. In Python, use
+`cmdstanpy.write_stan_json("plant.json", plant)`.)
+
+Now run the model:
+
+```sh
+laplace sample beans.laplace --data plant.json --seed 1
+```
+
+```
+Compiling /home/you/garden/beans/build/beans.stan with BridgeStan 2.9.0 (cached afterwards)
+chain 1: 1000 warmup + 1000 draws, 5858 + 5226 gradient evaluations; 0.01 s warmup, 0.01 s sampling
+chain 2: 1000 warmup + 1000 draws, 6332 + 5354 gradient evaluations; 0.01 s warmup, 0.01 s sampling
+chain 3: 1000 warmup + 1000 draws, 5960 + 5358 gradient evaluations; 0.01 s warmup, 0.01 s sampling
+chain 4: 1000 warmup + 1000 draws, 6978 + 5296 gradient evaluations; 0.01 s warmup, 0.01 s sampling
+./beans-1.csv
+./beans-2.csv
+./beans-3.csv
+./beans-4.csv
+```
+
+This happened:
+
+1. Laplace compiled the model to `build/beans.stan`, as `laplace build` does.
+2. It prepared the model for sampling. This takes a while the first time, and is skipped as long as the model does
+   not change.
+3. It ran four chains at the same time, and wrote one file with results for each.
+
+The sampler was NUTS, because we did not ask for another one.
+
+## Reading the results
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+The files have the same format as those of Stan, so `cmdstanr` can read them:
+
+```r
+library(cmdstanr)
+
+fit <- as_cmdstan_fit(paste0("beans-", 1:4, ".csv"))
+fit$summary()
+```
+
+```
+# A tibble: 5 × 10
+  variable   mean  median     sd    mad     q5    q95  rhat ess_bulk ess_tail
+  <chr>     <dbl>   <dbl>  <dbl>  <dbl>  <dbl>  <dbl> <dbl>    <dbl>    <dbl>
+1 lp__     -0.317  0.0199 1.66   1.46   -3.51   1.70   1.00    1588.    2027.
+2 height   48.3   48.3    0.634  0.614  47.3   49.4    1.00    1390.    1883.
+3 midpoint 18.1   18.1    0.244  0.225  17.7   18.5    1.00    1480.    2134.
+4 speed     0.247  0.247  0.0124 0.0119  0.228  0.268  1.00    1801.    2056.
+5 sigma     0.995  0.945  0.268  0.229   0.661  1.49   1.00    2017.    1979.
+```
+
+If you have the package [`cmdlaplacer`](/start/installation/#use-laplace-from-r), you can run the sampler from R
+directly, without the terminal and without a JSON file:
+
+```r
+library(cmdlaplacer)
+
+fit <- laplace_sample("beans.laplace", data = plant, sampler = "nuts", seed = 1)
+fit$summary()
+```
+
+Here `plant` is the list from [Your first model](/start/first-model/#6-run-it). Either way, `fit` is an ordinary
+`cmdstanr` fit.
+
+</TabItem>
+<TabItem label="Python">
+
+CmdStanPy cannot read these files yet. They are simple tables, so you can load them with `pandas` and pass them to
+[ArviZ](https://www.arviz.org):
+
+```python title="beans/read.py"
+import arviz as az
+import numpy as np
+import pandas as pd
+
+chains = [pd.read_csv(f"beans-{i}.csv", comment="#") for i in range(1, 5)]
+names = [name for name in chains[0] if not name.endswith("__")]
+posterior = {name: np.stack([chain[name] for chain in chains]) for name in names}
+
+print(az.summary(az.from_dict({"posterior": posterior})))
+```
+
+Names that end in `__`, such as `lp__`, describe the sampler and not the model, so we leave them out here.
+(`az.from_dict` is written for ArviZ 1.0 or newer.)
+
+</TabItem>
+</Tabs>
+
+These are the same numbers as from Stan, up to small random differences.
+
+## Choosing a sampler
+
+Add `--sampler` with one of these:
+
+| You write | What runs |
+| --- | --- |
+| Nothing, or `--sampler nuts` | NUTS |
+| `--sampler hmc`, `mala` or `rwm` | Another [built-in sampler](/lapkernel/use/built-in/) |
+| `--sampler mine.lapsampler` | A [combination](/lapkernel/combine/first/) that you describe in a file |
+| `--sampler mine.lapkernel` | A [kernel](/lapkernel/write/first/) that you wrote |
+| `--sampler library::kernel` | A kernel from a [library](/lapkernel/share/packages/) |
+
+For example:
+
+```sh
+laplace sample beans.laplace --data plant.json --sampler mala --seed 1
+```
+
+## Changing the settings of a sampler
+
+Every sampler has a few settings. You change them with `--set`, once for each setting:
+
+```sh
+laplace sample beans.laplace --data plant.json --sampler hmc --set steps=20 --set target_accept=0.9
+```
+
+[The built-in samplers](/lapkernel/use/built-in/) lists all of them. If you ask for a setting that does not exist,
+Laplace tells you which ones there are:
+
+```
+error: `nuts` has no setting `foo`; its settings are: step_size, target_accept, max_depth
+```
+
+A `.lapsampler` file contains its own settings, so `--set` does not work with it.
+
+## Changing the run
+
+These options work with every sampler:
+
+| Option | What it does | Default |
+| --- | --- | --- |
+| `--chains` | How many chains to run | 4 |
+| `--parallel-chains` | How many of them run at the same time | All |
+| `--warmup` | How many warmup steps each chain takes. They are not saved. | 1000 |
+| `--draws` | How many steps each chain takes after that | 1000 |
+| `--thin` | Only save every n-th step | 1 |
+| `--seed` | The starting point for the random numbers | Random |
+| `--init` | Where the chains start | 2 |
+| `--output-dir` | The folder for the results | The current folder |
+
+Three of them need a few more words.
+
+### `--seed`: getting the same result again
+
+With the same seed, the same model and data, and the same version of Laplace, you get **exactly the same files**. It does
+not matter how many chains run at the same time. If you do not give a seed, Laplace picks one and writes it into the files, so you can
+still repeat the run later.
+
+### `--thin`: saving less
+
+With `--draws 1000 --thin 5`, each chain takes 1000 steps and saves 200 of them. Thinning makes the files smaller, but
+it does not improve the result: you throw away information. It is useful for samplers with cheap, very similar steps, such as `rwm`.
+
+### `--init`: where the chains start
+
+With a number $R$, each chain starts at a random point where every transformed parameter is uniform between $-R$ and $R$. To choose the
+point yourself, give a JSON file with the values of the parameters:
+
+```sh
+laplace sample beans.laplace --data plant.json --init start.json
+```
+
+```json title="start.json"
+{ "height": 50, "midpoint": 18, "speed": 0.2, "sigma": 1 }
+```
+
+Here you write the original values, so `sigma` and not its logarithm. All chains then start at the same point. It is better to start
+them at different points, because otherwise R-hat has less chance to find a problem. To do that, repeat `--init` with one file for each chain.
+
+<Aside type="tip">
+Always set `--output-dir` when you compare samplers. Otherwise the second run overwrites the files of the first one:
+`--output-dir results/mala`.
+</Aside>
+
+## Did it work?
+
+Check this after every run, whatever sampler you used:
+
+1. **R-hat** is close to 1, at most about 1.01, for all parameters.
+2. **The effective sample size** is large enough: at least 400 in total, for both `ess_bulk` and `ess_tail`.
+3. **There are no divergences**, if the sampler reports them.
+
+If one of them is not true, do not use the results. First try more warmup and more draws. With samplers other than NUTS, you
+often need many more than 1000. If that does not help, go back to NUTS.
+
+And remember the example with [two peaks](/lapkernel/why/#an-example-with-two-peaks): these checks can find many problems, but they cannot
+prove that there are none.

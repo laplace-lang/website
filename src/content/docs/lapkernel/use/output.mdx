@@ -1,8 +1,147 @@
 ---
 title: "Reading the output"
-description: "What the result files tell you about a run."
+description: "What the columns and the comments in the result files mean."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["The usual Stan columns", "Cost columns: n_grad__, n_logp__, n_hess__", "The comments at the top of the file"]} />
+`laplace sample` writes one file for each chain, named `<model>-<chain>.csv`. This page explains what is in them.
+
+Most of the time you do not need to open them, because `cmdstanr` reads them for you. But they tell you how the sampler worked, and
+exactly how the results were made.
+
+## What a file looks like
+
+This is the beginning of `beans-1.csv`, with the long numbers shortened:
+
+```
+# model = beans_model
+# method = sample
+# num_samples = 1000
+# num_warmup = 1000
+# save_warmup = false
+# thin = 1
+# metric = diag_e
+# id = 1
+# seed = 1
+# laplace_sample_version = 0.5.0
+# laplace_sampler = nuts (sha256: 814dc42d...)
+# laplace_kernel_rest = nuts 0.5.0 sha256:356c9120...
+# laplace_settings = max_depth:10 step_size:1 target_accept:0.8
+lp__,accept_stat__,stepsize__,treedepth__,n_leapfrog__,divergent__,energy__,n_grad__,n_logp__,height,midpoint,speed,sigma
+# Adaptation terminated
+# Step size = 0.6842906
+# Diagonal elements of inverse mass matrix:
+# 0.0000979, 0.0001224, 0.0018147, 0.0487981
+1.2258,0.8686,0.6843,2,3,0,0.7745,3,0,48.7861,18.1978,0.2371,0.9704
+0.9072,0.9695,0.6843,2,7,0,-0.1160,7,0,47.8844,17.8566,0.2567,0.6947
+```
+
+There are three parts: comments that start with `#`, one line with the names of the columns, and one line for each draw.
+
+## The columns
+
+Names that end in `__` describe the sampler. The other columns are your parameters.
+
+### About the draw
+
+| Column | Meaning |
+| --- | --- |
+| `lp__` | The log density $\ell(q)$ at this draw, up to a constant. It is on the transformed scale, so it includes the Jacobian. |
+| `accept_stat__` | The acceptance probability of this step, between 0 and 1. With `nuts`, it is the average over the path. |
+| `stepsize__` | The step size $\varepsilon$. It does not change after warmup. |
+
+### About the path
+
+Only some samplers follow a path. For the others, these columns contain `NaN`, which means "does not apply".
+
+| Column | Meaning | Used by |
+| --- | --- | --- |
+| `n_leapfrog__` | How many leapfrog steps were taken | `nuts`, `hmc` |
+| `treedepth__` | How many times the path was doubled | `nuts` |
+| `divergent__` | 1 if the calculated path went badly wrong, and 0 otherwise | `nuts`, `hmc` |
+| `energy__` | The total energy $H(q, p)$ | `nuts`, `hmc` |
+
+- **A divergence** means that the energy changed by more than 1000 on the way, although it should stay constant. The step size was too large for that
+  region. The draws may then miss a part of the posterior, so take even a few divergences seriously.
+- **If `treedepth__` often reaches `max_depth`** (10 by default), the paths were cut off. The results are still correct, but the sampler is slow.
+
+### About the cost
+
+Stan does not have these two. They count how often your model was evaluated for this draw:
+
+| Column | Meaning |
+| --- | --- |
+| `n_grad__` | Evaluations of the density together with its gradient |
+| `n_logp__` | Evaluations of the density alone, for example by `rwm` |
+| `n_hess__` | Evaluations of second derivatives. This column only exists for kernels that use them. |
+
+With `--thin`, a saved draw also carries the cost of the steps that were left out.
+
+### Your parameters
+
+They are in the same order and have the same names as in Stan. An element of a vector is written as `beta.1`, and an element of a matrix as `m.1.2`.
+The values are on the original scale, so `sigma` is $\sigma$ and not its logarithm. Transformed parameters and generated quantities are there too.
+
+### If you combine samplers
+
+With a `.lapsampler` file, each block has its own columns, with the name of the block in the middle: `accept_stat_noise__`, `stepsize_noise__`, and so
+on for a block called `noise`. So you can see which part works well and which does not.
+
+## The comments
+
+The comments at the top record how the file was made:
+
+| Comment | Meaning |
+| --- | --- |
+| `num_samples`, `num_warmup`, `thin` | The length of the run |
+| `seed`, `id` | The seed and the number of the chain. With these, you can repeat the run exactly. |
+| `laplace_sample_version` | The version of the program |
+| `laplace_sampler` | The sampler that you chose |
+| `laplace_kernel_...` | Each kernel that ran, with its version |
+| `laplace_settings` | All settings, including the defaults that you did not change |
+
+The long codes after `sha256` are fingerprints of the source code of the sampler. If two files have the same code, they were made by exactly the same sampler.
+This is useful when you write your own kernels, because you always know which version of your kernel produced a result.
+
+After the names of the columns, you find what warmup has learned: the final step size, and the metric $m$ with one number for each transformed parameter.
+
+## Comparing samplers fairly
+
+It is tempting to compare samplers by the number of draws, or by their effective sample size. Both are misleading. One draw of `nuts` may need 1,000
+gradients, and one draw of `rwm` needs none.
+
+A better measure is **how many effective draws you get for the same cost**:
+
+$$
+\text{efficiency} = \frac{N_{\text{eff}}}{\text{number of evaluations}} .
+$$
+
+In R:
+
+```r
+library(cmdstanr)
+
+fit <- as_cmdstan_fit(paste0("beans-", 1:4, ".csv"))
+evaluations <- sum(fit$sampler_diagnostics()[, , c("n_grad__", "n_logp__")])
+
+min(fit$summary(c("height", "midpoint", "speed", "sigma"))$ess_bulk) / evaluations * 1000
+```
+
+```
+[1] 65.46279
+```
+
+For the NUTS run above, 1,000 evaluations give about 65 effective draws. We take the smallest effective sample size, because a result is only as good as its
+worst parameter.
+
+Three things to keep in mind:
+
+- **A gradient costs more than a density**, often two to four times as much. So when you compare `rwm` with the others, also look at the time that
+  `laplace sample` prints for each chain.
+- **Check R-hat first.** If a chain has not converged, its effective sample size means nothing.
+- **Use long runs.** The effective sample size is an estimate, and it varies a lot between short runs.
+
+<Aside type="tip">
+`laplace sampler test` does such a comparison for you, on several models with known answers. See [Testing a kernel](/lapkernel/share/testing/).
+</Aside>

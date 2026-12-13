@@ -1,8 +1,229 @@
 ---
 title: "Testing a kernel"
-description: "How to find out if a kernel is correct."
+description: "How to find out if a kernel is correct, with a small example."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace sampler check", "laplace sampler test", "Simulation-based calibration: --sbc", "Comparing with NUTS"]} />
+A wrong kernel does not crash. It runs, the chains agree, R-hat is 1.00, and the result is **wrong**. You do not see it.
+
+So every kernel needs a test. The idea is simple: run it where the **correct answer is known**, and compare.
+
+Laplace has three checks:
+
+| Command | Question |
+| --- | --- |
+| `laplace sampler check` | Is the file written correctly? |
+| `laplace sampler test` | Does the kernel find known answers? |
+| `laplace sampler test --sbc 200` | Is it right on average, for many different data sets? |
+
+## Two kernels for the example
+
+The first one is a normal random walk. It is correct:
+
+```lapkernel title="walk.lapkernel"
+kernel walk {
+  tuning {
+    real<lower=0> eps = 0.8 @adapt(step_size, target_accept = 0.234);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    vector[dim] q_new = q + eps * sqrt(m) .* std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+The second one has a small "improvement". Each step is pulled a little towards 0:
+
+```lapkernel title="wrong_walk.lapkernel" {7}
+kernel wrong_walk {
+  tuning {
+    real<lower=0> eps = 0.8 @adapt(step_size, target_accept = 0.234);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    vector[dim] q_new = 0.8 * q + eps * sqrt(m) .* std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+This is a mistake that happens easily. A step towards 0 is now more likely than the way back, so it needs a [correction](/lapkernel/write/ending/). But there is still a 0.
+
+## 1. Check the file
+
+```sh
+laplace sampler check wrong_walk.lapkernel
+```
+
+```text
+ok: wrong_walk.lapkernel (kernel `wrong_walk`; 2 tuning value(s); adapted: eps (step size), m (metric))
+```
+
+This finds typing errors, wrong types and forgotten endings. It takes no time, so run it after every change.
+
+But you see: our wrong kernel is "ok". This command only checks the **language**, not the mathematics.
+
+## 2. Compare with known answers
+
+```sh
+laplace sampler test walk.lapkernel
+```
+
+Laplace now runs the kernel on six small models, with 4 chains each. For all of them, the correct means and variances are known.
+
+| Model | What is difficult about it? | |
+| --- | --- | --- |
+| `std_normal_10` | Nothing: 10 independent parameters | must pass |
+| `corr_gauss_10` | 10 related parameters, with very different widths | must pass |
+| `eight_schools_nc` | A small hierarchical model, known from Stan | must pass |
+| `funnel_10` | A funnel: the scale changes | only reported |
+| `banana_2` | A curved shape | only reported |
+| `mixture_2` | Two peaks | only reported |
+
+The first three **must** pass. A correct kernel can do them, if it gets enough time. The other three are hard even for good kernels, so they are only for your information.
+
+### The three possible results
+
+For each quantity, Laplace calculates how far the estimate is from the truth, measured in its standard error:
+
+$$
+z = \frac{\text{estimate} - \text{truth}}{\text{standard error}} .
+$$
+
+For a correct kernel, $z$ is nearly always between −3 and 3. A value beyond 4 happens by chance only about once in 16,000 times. This gives three results:
+
+| Result | When? | Meaning |
+| --- | --- | --- |
+| `pass` | The chains are healthy, and all $\lvert z \rvert < 4$ | No mistake was found |
+| `FAIL` | The chains are healthy, but some $\lvert z \rvert \ge 4$ | **The kernel is wrong** |
+| `did-not-converge` | R-hat is at least 1.01, or the ESS is 400 or less | We do not know. Too few draws |
+
+"Healthy" means: R-hat is below 1.01, and the effective sample size above 400.
+
+### Give it enough draws
+
+Our first run ends like this:
+
+```text
+target            tier         verdict           max|z|   R-hat min ESS
+std_normal_10     must pass    did-not-converge    2.29  1.1074      32
+corr_gauss_10     must pass    did-not-converge    4.37  1.4567       8
+eight_schools_nc  must pass    did-not-converge    3.18  1.1130      29
+```
+
+This is not a mistake in the kernel. A random walk is slow, and 1,000 draws are not enough for it. So we write a small file with better settings:
+
+```toml title="walk.test.toml"
+[defaults]
+warmup = 2000
+draws = 100000
+thin = 100
+```
+
+`thin = 100` keeps only each 100th draw. All steps are still made, but the comparison is faster.
+
+```sh
+laplace sampler test walk.lapkernel --config walk.test.toml
+```
+
+```text
+target            tier         verdict           max|z|   R-hat min ESS
+std_normal_10     must pass    pass                2.19  1.0021    3595
+corr_gauss_10     must pass    pass                1.63  1.0067     650
+eight_schools_nc  must pass    pass                1.96  1.0015    3282
+funnel_10         report only  did-not-converge    1.40  1.2699      13
+banana_2          report only  pass                1.42  1.0007    3735
+mixture_2         report only  pass                1.69  1.0006    3767
+```
+
+All three that must pass do. The funnel does not converge, which is normal for a random walk.
+
+If only one model needs more time, you can change it alone:
+
+```toml
+[targets.corr_gauss_10]
+draws = 400000
+thin = 400
+```
+
+### And the wrong kernel?
+
+With the same settings:
+
+```text
+target            tier         verdict           max|z|   R-hat min ESS
+std_normal_10     must pass    FAIL               11.44  1.0031    3260
+corr_gauss_10     must pass    did-not-converge   50.10  1.0318     109
+eight_schools_nc  must pass    FAIL               28.69  1.0049    3276
+
+std_normal_10 FAILED: healthy chains, wrong answer (|z| >= 4) -- the kernel does not target the right distribution:
+  E[x.1^2]: estimate 0.8169, truth 1.0000, z -10.01, R-hat 1.0019, bulk ESS 3782
+  E[x.2^2]: estimate 0.7885, truth 1.0000, z -11.44, R-hat 1.0004, bulk ESS 3368
+  ...
+```
+
+Look at R-hat: 1.0031. Every normal check would say that all is well. Only the comparison with the truth shows the mistake.
+
+The message also helps you to find it. `E[x.1^2]` is the mean of the square, so here the variance. It is too small in all parameters: the draws are too close to 0. That is exactly where our "improvement" pulls them.
+
+### The other columns
+
+The complete table has more columns. They tell you how **fast** the kernel is, not if it is correct: the number of gradients, the effective draws for each gradient and for each second, and the same in comparison with NUTS. A kernel never fails because it is slow.
+
+## 3. Many data sets: calibration
+
+The first test uses a few fixed models. *Simulation-based calibration*, or SBC, goes further: it creates many data sets, and looks at each one.
+
+### How it works
+
+1. Draw "true" parameters from the prior.
+2. Create data from these parameters.
+3. Run the kernel on this data, and keep 99 draws.
+4. Count how many of the 99 draws are **smaller** than the true value. This number is called the **rank**.
+
+Repeat this 200 times. If the kernel is correct, each rank from 0 to 99 is equally likely.
+
+**Why?** The true value was drawn from the prior, and the data was made from it. So if you only know the data, the true value is itself a draw from the posterior. Together with the 99 independent draws of the kernel, we have 100 draws from the **same** distribution. None of them is special. So the true one is the smallest as often as the second smallest, or the largest. $\square$
+
+If the draws of the kernel are too close together, the true value is often outside of them. Then the ranks near 0 and 99 are too frequent.
+
+### Run it
+
+```sh
+laplace sampler test walk.lapkernel --sbc 200 --sbc-warmup 1000 --sbc-thin 20
+```
+
+```text
+quantity result   min tail p       band  at rank   ECDF - uniform at deciles (x0.01)
+mu       pass        8.59e-3    2.97e-5       99    0 +2 +3 +2 +2 +3 +1 +1 -2
+tau      pass        4.25e-4    2.97e-5       99   +5 +5 +4 +1  0 +2 -1 +1  0
+eta.1    pass        2.86e-2    2.97e-5       88   +4  0 -5 -3 -3 -2 -3 -4 -4
+...
+result: ranks are uniform: no evidence the sampler targets the wrong posterior
+```
+
+You only need the column `result` and the last line. The model is always the same small hierarchical one, with the parameters `mu`, `tau` and `eta`. (The numbers on the right show how far the ranks are from the expected ones.)
+
+With `wrong_walk`, all ten parameters get a `FAIL`, and the last line says `ranks are NOT uniform`.
+
+<Aside type="caution" title="A wrong alarm is possible">
+The explanation above needs **independent** draws. A slow kernel gives draws that are similar to each other, and then the test fails, although the kernel is correct.
+
+This really happens: without `--sbc-warmup` and `--sbc-thin`, our correct `walk` fails in 8 of 10 parameters. So if you see a `FAIL`, first repeat it with a larger `--sbc-thin`, for example 20, 50 or 100. If the failure stays, the kernel is wrong.
+</Aside>
+
+## Which one should I use?
+
+1. After each change: `laplace sampler check`.
+2. When the kernel seems to work: `laplace sampler test`, with enough draws.
+3. Before you trust it or share it: `--sbc 200` as well.
+
+In our example, the second and third command take only a few seconds. Both work with `.lapsampler` files, too, so you can test a whole combination. The ending of the command (its *exit code*) is 0 only if everything passed, so you can use it in scripts.
+
+Remember what a test can do: it can show that a kernel is **wrong**. It cannot prove that it is right. For this, you need the mathematics, as on the [example pages](/lapkernel/write/examples/).
+
+<Aside type="note" title="Approximate kernels">
+Some kernels are not exact by design, such as `mclmc` or [SGLD](/lapkernel/advanced/examples/sgld/). A strict test can report a `FAIL` for them, even if they do what they should.
+</Aside>

@@ -71,6 +71,24 @@ h1#_top {
 [data-has-hero] .header {
 	background-color: transparent;
 }
+/* "Laplace" on the main page, with the calligraphic L of the logo */
+.hero .wordmark {
+	white-space: nowrap;
+}
+.hero .wordmark svg {
+	display: inline-block;
+	height: 0.95em;
+	width: auto;
+	margin-inline-end: 0.04em;
+	vertical-align: -0.06em;
+	fill: #b18cf2;
+	stroke: #b18cf2;
+	stroke-width: 14;
+}
+:root[data-theme='light'] .hero .wordmark svg {
+	fill: #62239b;
+	stroke: #62239b;
+}
 .hero .tagline {
 	color: var(--sl-color-gray-2);
 	max-width: 36rem;

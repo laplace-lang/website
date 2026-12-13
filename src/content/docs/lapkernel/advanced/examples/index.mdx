@@ -1,0 +1,28 @@
+---
+title: "Advanced example kernels"
+description: "An overview of the advanced example kernels."
+sidebar:
+  label: Overview
+---
+
+These kernels use what you have learned in this group: a memory, curvature, and other chains. Each has its own page, with the idea, the code, the reason why it works, and measurements.
+
+| Kernel | The idea in one sentence | It uses |
+| --- | --- | --- |
+| [Persistent momentum](/lapkernel/advanced/examples/persistent/) | HMC with very short paths that does not forget its direction. | `state` |
+| [Constant speed](/lapkernel/advanced/examples/constant-speed/) | A ball that never gets faster or slower, only turns. | `state`, `@adapt(trajectory_length)` |
+| [Slice sampling in a group](/lapkernel/advanced/examples/group-slice/) | Slice sampling, in directions shown by the other members. | `uses population` |
+| [MALA in a group](/lapkernel/advanced/examples/group-mala/) | The others know the shape of the posterior, so use it for the step. | `uses population` and the gradient |
+
+## Which one is useful for me?
+
+| Your problem | Look at |
+| --- | --- |
+| You want to understand modern gradient samplers | Persistent momentum |
+| Very many parameters, and an approximate answer is enough | Constant speed |
+| No gradient, few parameters, and nothing should be tuned | Slice sampling in a group |
+| A gradient, and strongly related parameters | MALA in a group |
+
+As with the [simpler examples](/lapkernel/write/examples/), NUTS is the better choice for most models.
+
+They are simplified versions of kernels in [laplace-nexus](https://github.com/mlatinov/laplace-nexus). We tested them on models with known answers.

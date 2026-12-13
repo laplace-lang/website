@@ -162,6 +162,17 @@ export default defineConfig({
 								'lapkernel/advanced/curvature',
 								'lapkernel/advanced/population',
 								'lapkernel/advanced/batches',
+								{
+									label: 'More examples',
+									collapsed: true,
+									items: [
+										'lapkernel/advanced/examples',
+										'lapkernel/advanced/examples/persistent',
+										'lapkernel/advanced/examples/constant-speed',
+										'lapkernel/advanced/examples/group-slice',
+										'lapkernel/advanced/examples/group-mala',
+									],
+								},
 							],
 						},
 						{

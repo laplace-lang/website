@@ -191,19 +191,22 @@ rest : sgld(noise = 0.1);
 
 For a logistic regression with 5,000 observations, it worked without any tuning: all means were right, and the standard deviations were only 4 to 7% too large.
 
-On a neural network, it also works, but it is **too sure in the gap**. We ran it on a network like the one of this page: 8 hidden units, 1,000 observations, and the same gap between −0.6 and 0.6. These are the standard deviations of the curve at $x = 0$, in the gap, with 8 chains each:
+On a neural network, it also works, but it needs **long runs**. We ran it on a network like the one of this page: 8 hidden units, 1,000 observations, and the same gap between −0.6 and 0.6. These are the standard deviations of the curve at $x = 0$, in the gap, with 8 chains each:
 
-| Sampler | Steps per chain | Standard deviation | R-hat | Time |
-| --- | --- | --- | --- | --- |
-| NUTS, all data | 2,000 | 0.273 | 1.00 | 9 min |
-| The kernel from this page, `eps = 0.00001` | 600,000 | 0.318 | 1.04 | 39 s |
-| `sgld()` | 420,000 | 0.157 | 1.10 | 32 s |
-| `sgld()` | 1,620,000 | 0.188 | 1.01 | 69 s |
+| Sampler | Steps per chain | Standard deviation | R-hat |
+| --- | --- | --- | --- |
+| NUTS, all data | 2,000 | 0.273 | 1.00 |
+| The kernel from this page, `eps = 0.00001` | 600,000 | 0.318 | 1.04 |
+| `sgld()` | 420,000 | 0.157 | 1.10 |
+| `sgld()` | 1,620,000 | 0.188 | 1.01 |
+| `sgld()` | 8,020,000 | 0.241 | 1.00 |
 
-Where there is data, all of them agree with NUTS (0.022 to 0.024). In the gap, the built-in version gives about a third less uncertainty than it should, even when it runs four times as long. The simple kernel from this page is closer there, a little too unsure instead of too sure, as we saw above.
+Where there is data, all of them agree with NUTS. In the gap, `sgld()` comes closer to the right answer the longer it runs. So it samples from the right posterior, but slowly. Its step size is chosen to keep the error from the batches small, and in a network, this makes the steps small compared to the distances the chain has to cover in the gap.
 
-<Aside type="caution" title="For neural networks, check the uncertainty">
-The built-in `sgld` adapts one scale for each parameter during warmup. For a regression, this is what makes it work without tuning. In a network, the curvature changes from place to place, and the likely reason is that one scale per parameter cannot fit all of them. Use the simple kernel from this page for networks, or run `sgld()` much longer and compare.
+The kernel from this page is faster here, because we chose its `eps` by hand, as large as possible. But it is not always enough either: on a second network, with another curve, it gave 0.386 where NUTS gave 0.442, and `sgld()` gave 0.328.
+
+<Aside type="caution" title="R-hat does not catch this">
+With 1,620,000 steps, R-hat was 1.01, and the standard deviation was still a third too small. All chains were too narrow in the same way, so they agreed with each other. For a network, run once more with several times as many steps. If the uncertainty in the gap still grows, the chains have not finished.
 </Aside>
 
 ## Choosing `eps`

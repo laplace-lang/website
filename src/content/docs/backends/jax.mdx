@@ -3,6 +3,212 @@ title: "JAX backend"
 description: "Running kernels and targets on JAX."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Setup", "target { } and log densities as lapkernel functions", "Minibatch targets: SGLD and SGHMC", "Limits"]} />
+<Aside type="caution" title="Experimental">
+The JAX backend is new in Laplace 0.5. Stan, and `laplace sample` on your processor, stay the
+default ways to run a model.
+</Aside>
+
+With `--backend jax`, `laplace sample` runs **all chains at once**, in one program compiled by
+[JAX](https://docs.jax.dev). This program contains the sampler, the model and its gradient. On
+a graphics card, 64 chains cost little more than 4. JAX also runs on a normal processor, so you
+can try everything on this page without a graphics card.
+
+## Setup
+
+The JAX backend runs in Python. It needs JAX and Laplace's runtime, the package `laplace-jax`,
+in the same version as Laplace. It is not on PyPI yet, so install it from Laplace's
+repository. A separate environment keeps it apart from your other Python packages:
+
+```sh
+python3 -m venv ~/.venvs/laplace-jax
+~/.venvs/laplace-jax/bin/pip install \
+  "laplace-jax @ git+https://github.com/laplace-lang/laplace@v0.5.0#subdirectory=laplace-jax"
+```
+
+This also installs JAX for the processor. For an NVIDIA graphics card, add JAX's CUDA version:
+
+```sh
+~/.venvs/laplace-jax/bin/pip install "jax[cuda12]"
+```
+
+Then tell Laplace which Python to use. Put this line into your shell's start file
+(`~/.bashrc` or `~/.zshrc`), so that you do not have to repeat it:
+
+```sh
+export LAPLACE_PYTHON=~/.venvs/laplace-jax/bin/python
+```
+
+Without `LAPLACE_PYTHON`, Laplace uses `python3`. If that Python does not have the runtime,
+the run stops and shows you the command above.
+
+Each run says where it runs. Here, on the processor:
+
+```
+JAX backend: 64 chains of `mala` on cpu (cpu) (jax 0.12.1)
+```
+
+## Three ways to give it a model
+
+**1. A `target`.** This is the main way. You write the model's log density as a function in
+Laplace's kernel language, and declare its data and parameters in the `.lapsampler` file.
+JAX then calculates the gradient itself. [A model in Laplace's own language](/backends/target/)
+explains it.
+
+**2. A JAX function.** If you already have your model in JAX, give its file and function:
+
+```python title="funnel.py"
+import jax.numpy as jnp
+from jax.scipy.stats import norm
+
+PARAM_NAMES = ["y", "x.1", "x.2"]
+
+def logdensity(q):
+    y, x = q[0], q[1:]
+    return norm.logpdf(y, 0, 3) + jnp.sum(norm.logpdf(x, 0, jnp.exp(y / 2)))
+```
+
+```sh
+laplace sample --backend jax --target funnel.py:logdensity --sampler mala --chains 64
+```
+
+The function takes the parameters as one vector, on the unconstrained scale: constraints are
+your job here. `PARAM_NAMES` gives the names of the columns in the result files. Instead, you
+can write `DIM = 3`, and the columns are called `q.1`, `q.2`, and so on.
+
+**3. A Stan model.** This works, but brings nothing:
+
+```sh
+laplace sample beans.laplace --data plant.json --backend jax --sampler mala
+```
+
+```
+warning: a Stan model on the JAX backend runs through BridgeStan, on the CPU: every evaluation leaves JAX, so there is no speedup and the CPU backend (drop --backend jax) is faster. This path is for conformance testing. help: for the GPU, write the model as a `target { }` in a .lapsampler, or as a JAX function (--target file.py:function)
+```
+
+Every evaluation of the model leaves JAX to ask Stan. It exists to test that a kernel gives the
+same results on both backends. For a Stan model, leave out `--backend jax`.
+
+## Which samplers run on it
+
+- The built-in `rwm` and `mala`.
+- `sgld` and `sghmc`, which [read the data in batches](/backends/batches/). They run only here.
+- Your own `.lapkernel` files, if they are marked `: jax` (next section).
+- A `.lapsampler` file with a single kernel line, `rest : ...`.
+
+NUTS does not run on JAX yet. Neither do blocks of parameters with different kernels,
+`population { }`, or `init { optimize }`.
+
+## Marking a kernel for JAX
+
+A kernel has to say that it is meant for JAX. Otherwise:
+
+```
+error: walk.lapkernel: kernel `walk` is not marked for the JAX backend. help: write `kernel walk : jax {`; `laplace sampler check` then says whether it can run there
+```
+
+```lapkernel title="walk.lapkernel" {1}
+kernel walk : jax {
+  tuning {
+    real<lower=0> eps = 0.5 @adapt(step_size, target_accept = 0.234);
+  }
+  step {
+    propose(q + eps * std_normal_rng(dim), 0);
+  }
+}
+```
+
+The marker only adds rules. The kernel still runs on your processor without `--backend jax`,
+exactly as before. The rules come from what JAX can compile:
+
+- **Every size is known before the run starts.** `dim` is fixed, and so is the length of every
+  array. A growable array needs an upper limit:
+
+  ```
+  remember.lapkernel:3:5: `past` is a growable array without a capacity, and kernel `remember` is marked `: jax`, where every array needs one. help: declare the most elements it may hold, as `array[<= N] ...` (at every nesting level); `N` may name a tuning value
+  ```
+
+  [Kernels with memory](/lapkernel/advanced/memory/) shows how.
+
+- **Random numbers only from the built-in functions**, such as `std_normal_rng`. Each of them
+  draws its numbers in a fixed order, so both backends can be compared.
+
+- **No `print` on JAX.** JAX cannot stop in the middle of its program to write to the screen.
+  With `--backend jax`, `print` is left out. `laplace sampler check` warns you about it, and
+  on the processor, the same kernel still prints.
+
+The rules also apply to every function the kernel calls. `laplace sampler check walk.lapkernel`
+tells you if something breaks them, with the line.
+
+## Many chains
+
+`--chains 64` runs 64 chains in one program. They run at the same time by design, so
+`--parallel-chains` means nothing here, and is refused.
+
+More chains give more effective draws for almost the same time, up to a point. Then the
+graphics card is full, and each chain becomes slower. Where that point lies depends on the
+model and the card. Measure it for your model.
+
+Each chain still needs its own warmup. With 1,000 chains of 200 draws each, you get many
+draws, but every one of them comes from a short chain. R-hat then shows whether warmup was
+long enough.
+
+## Single precision
+
+JAX calculates with 64-bit numbers by default, like Stan. Normal graphics cards are 32 to 64
+times faster with 32-bit numbers. You can switch, if the kernel allows it:
+
+```sh
+laplace sample --sampler fit.lapsampler --backend jax --data d.json --chains 64 --precision float32
+```
+
+A kernel allows it with `: jax(float32)`. The built-in `mala` does. Kernels that use `leapfrog`
+cannot: their acceptance depends on a long calculation, and 32-bit numbers are not precise
+enough for it. Asking anyway is an error:
+
+```
+error: kernel `walk` runs in float64 only: it does not declare that it tolerates float32. help: drop --precision, or, if the kernel does tolerate it, write `kernel walk : jax(float32) {` (not for HMC-style kernels)
+```
+
+32-bit numbers have about 7 digits. For most models this is enough, but not for all: for
+example a Gaussian process with very little noise, or a posterior that is very narrow and far
+from 0. Compare a short 32-bit run with a 64-bit one before you rely on it.
+
+## Is it faster?
+
+Often not. We measured four models on a laptop, with an 8-core processor and a small
+NVIDIA graphics card (RTX 4050). The table shows effective draws per second, for the whole
+command: from start to the result files. Higher is better.
+
+| Model | NUTS on the processor | `mala` on JAX, 64-bit | `mala` on JAX, 32-bit |
+| --- | ---: | ---: | ---: |
+| Eight schools (10 parameters) | 80,813 | 2,824 | 3,068 |
+| Logistic regression, 5,000 observations | 1,538 | 502 | 1,443 |
+| Gaussian process, 100 points | 353 | 537 | 741 |
+| Logistic regression, 50,000 observations | 89 | 206 | 849 |
+
+For each JAX column, the table shows the best number of chains that we tried (64 or 1,024).
+
+- **Every JAX run first needs 3 to 14 seconds** to start Python and compile the program. A
+  small model like eight schools is finished on the processor before JAX has started.
+- **The graphics card wins when one evaluation is expensive**: a lot of data, or a large
+  matrix. With 50,000 observations, it was almost 10 times faster.
+- **On normal graphics cards, it only wins in 32-bit.** Cards for data centres calculate
+  64-bit numbers much faster. We have not measured one.
+
+Compare effective draws per second, never draws per second. On a graphics card, draws are
+cheap, but effective draws are not.
+
+## The result files
+
+They are the same as on the processor, with the same columns, so everything on
+[Reading the results](/lapkernel/use/output/) applies. One extra line in the header says where
+the chains ran:
+
+```
+# laplace_backend = jax (jax 0.12.1, laplace-jax 0.5.0, cpu (cpu), float64)
+```
+
+The same seed gives the same draws again, on the same kind of device with the same version
+of JAX. On another device, or another version, the results agree only statistically.

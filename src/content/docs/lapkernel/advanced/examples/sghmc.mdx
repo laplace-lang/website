@@ -162,7 +162,9 @@ The version that comes with Laplace finds its own scales and step size:
 rest : sghmc(noise = 0.1, friction = 1);
 ```
 
-In a logistic regression, it worked well, like `sgld`. On the network from the SGLD page, it gave the same result as `sgld()`: right where there is data, but a standard deviation of 0.159 in the gap, where NUTS gives 0.273. It has [the same problem](/lapkernel/advanced/examples/sgld/#the-built-in-sgld). For networks, use the kernel from this page and check the uncertainty.
+In a logistic regression, it worked well, like `sgld`. On the network from the SGLD page, it gave the same result as `sgld()`: right where there is data, but a standard deviation of 0.159 in the gap, where NUTS gives 0.273. The two are this close because both choose their step size from the same `noise`: when the noise of the batches is large, that makes them mix at about the same speed. Like `sgld()`, it needs [long runs on a network](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
+
+(The built-in `friction` is measured per unit of time, not per step as $\alpha$ above. With the defaults, $\alpha$ is about 0.02.)
 
 ## When to use it
 

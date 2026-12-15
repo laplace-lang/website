@@ -115,7 +115,7 @@ Their most important setting is `noise`. With the default, 0.1, the variance is 
 rest : sgld(noise = 0.05);
 ```
 
-They work well for regression models. On neural networks, they run, but give too little uncertainty where there is no data. See [the comparison](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
+They work well for regression models. On neural networks, they sample the right posterior, but slowly: short runs give too little uncertainty where there is no data. See [the comparison](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
 
 ## When is this useful?
 

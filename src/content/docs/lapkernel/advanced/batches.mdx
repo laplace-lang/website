@@ -5,7 +5,7 @@ description: "Kernels that read only a part of the data in each step."
 
 import { Aside } from '@astrojs/starlight/components';
 
-Each time a kernel asks for the log density, the model goes through **all** the data. With a thousand observations, this is nothing. With a hundred million, it takes seconds, or the data does not even fit into the memory.
+Each time a kernel asks for the log density, the model goes through **all** the data. With a thousand observations, this is nothing. With a hundred million, it takes seconds. (In this release, the whole data is still loaded into memory at once: batches save work, not memory. True batches that save memory are planned for a later version.)
 
 A **batch** is a small random part of the data, for example 100 observations. The kernels on this page read only one batch in each step. They are the sampling version of how neural networks are trained, and this is also where they are used most: for **Bayesian neural networks**, with many weights and a lot of data.
 
@@ -125,7 +125,6 @@ In our example, `mala` with all the data gives the exact result, with an effecti
 
 Use batches if
 
-- the data **does not fit** into the memory of your computer or graphics card,
 - one evaluation takes **seconds**, and you need a first answer soon,
 - your model is a **neural network**. Then an approximate posterior is often the only one that you can get. The page about [SGLD](/lapkernel/advanced/examples/sgld/) shows a complete example.
 

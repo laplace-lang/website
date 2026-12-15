@@ -3,6 +3,186 @@ title: "Large data: batch"
 description: "Reading a part of the data in each step."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["batch", "log_prior and log_likelihood", "sgld and sghmc", "When it is worth it"]} />
+Each time a sampler asks for the log density, the model goes through **all** the data. With
+a few thousand observations, this is nothing. With millions, a single step can take seconds.
+
+A **target** can let the sampler read a random part of the data in each step instead: a
+**batch**, for example 1,000 observations. This page shows how to set it up, and when it is
+worth it. Why it works, and how large the error is, is explained in
+[Kernels for batches of data](/lapkernel/advanced/batches/).
+
+<Aside type="caution" title="Experimental">
+Batches need the [JAX backend](/backends/jax/) and a model written as a
+[target](/backends/target/). The result is **approximate**. In this release, the whole data is
+still loaded into memory at once: a batch saves work in each step, not memory. True batches,
+which read only the data they need and so save memory, are planned for a later version.
+</Aside>
+
+## Splitting the model in two
+
+A batch can only estimate a **sum over the observations**. So the log density is written in
+two parts:
+
+- **`log_prior`**: everything that does not depend on the observations. It is calculated in
+  full in every step.
+- **`log_likelihood`**: one term for each observation, added up. On a batch, it is calculated
+  for the batch only, and multiplied by $N / n$ (all observations, divided by the batch size).
+
+Our example is a logistic regression with 100,000 observations and 10 predictors:
+
+```lapkernel title="clicks.lapkernel"
+functions {
+  real prior(real alpha, vector beta) {
+    return normal_lpdf(alpha | 0, 2) + normal_lpdf(beta | 0, 1);
+  }
+
+  real likelihood(matrix X, array[] int y, real alpha, vector beta) {
+    return bernoulli_logit_lpmf(y | X * beta + rep_vector(alpha, rows(X)));
+  }
+}
+```
+
+`likelihood` is the same calculation as in an ordinary target. It does not know about batches:
+Laplace passes it fewer rows of `X` and fewer elements of `y`.
+
+## The sampler file
+
+```lapsampler title="clicks.lapsampler" {6-9,15-16}
+sampler clicks {
+  target {
+    data {
+      int<lower=1> N;
+      int<lower=1> D;
+      batch(1000) {
+        matrix[N, D] X;
+        array[] int y;
+      }
+    }
+    parameters {
+      real alpha;
+      vector[D] beta;
+    }
+    log_prior = ./clicks.lapkernel::prior(alpha, beta);
+    log_likelihood = ./clicks.lapkernel::likelihood(X, y, alpha, beta);
+  }
+  kernel {
+    rest : sgld();
+  }
+}
+```
+
+Three things are new, compared with an ordinary target:
+
+- **`batch(1000) { ... }`** inside `data { }` says which data is split, and how many
+  observations make one batch. Everything inside is split together, along its first
+  dimension: the rows of a matrix, the elements of a vector or an array. So row 17 of `X`
+  always goes with element 17 of `y`.
+- **`log_prior`** and **`log_likelihood`** replace `log_density`.
+- **`sgld()`** is a kernel that reads batches. `sghmc()` is the other one.
+
+`laplace sampler check` shows both parts:
+
+```
+ok: clicks.lapsampler (1 kernel line(s); kernels resolve, settings and adapt() contracts check)
+target: log_prior = prior(...), log_likelihood = likelihood(...) on batches of 1000, 4 data and 2 parameter declaration(s); runs with --backend jax
+```
+
+### The rules
+
+Laplace checks that the split makes sense:
+
+- **The prior must not read batched data.** It is calculated once per step, not per batch:
+
+  ```
+  b.lapsampler:15:48: `X` is batched data: the prior is computed once per step, not per batch. help: pass it to `log_likelihood`
+  ```
+
+- **The likelihood must read batched data.** Otherwise there is nothing to estimate:
+
+  ```
+  c.lapsampler:16:5: `log_likelihood` takes none of the batched data (X, y): it is the part of the target a batch estimates
+  ```
+
+- **No `log_density`** in a batched target:
+
+  ```
+  a.lapsampler:15:5: a target with `batch(n) { }` data names `log_prior = ...;` (no batched data) and `log_likelihood = ...;` (the batched data), not `log_density`: a batch scales the likelihood, not the prior
+  ```
+
+- **All batched data has the same length**, and the batch is not larger than the data. Both
+  are checked when the data is read:
+
+  ```
+  error: --data: the batched data must all have the same length (their observations): `X` has 4, `y` has 3
+  error: the batch size 1000 is larger than the data (4 observations). help: --set batch_size=<at most 4>, or batch(4) for the whole data
+  ```
+
+Laplace cannot check one thing: that the likelihood really is a **sum over the observations**.
+If it contains a term that is not per observation, for example a prior on `sigma` or a
+constant, that term is multiplied by $N / n$ too, and the result is wrong. Such terms belong in
+`log_prior`.
+
+## Running it
+
+```sh
+laplace sample --sampler clicks.lapsampler --backend jax --data clicks.json \
+  --chains 8 --warmup 2000 --draws 200000 --thin 100
+```
+
+- **Many draws, thinned.** One step of `sgld` moves only a little. 200,000 steps per chain,
+  and every 100th kept, give 2,000 draws per chain.
+- **Warmup of at least 1,000.** During warmup, the kernel learns the scale of each parameter.
+- **`--set batch_size=100`** changes the batch size without editing the file.
+- **`--set noise=0.05`** makes the result more exact, and the run slower. The default is 0.1.
+
+The result files record the batch size that was used:
+
+```
+# laplace_target = prior + likelihood, batches of 1000 (./clicks.lapkernel, sha256: ...)
+```
+
+The `lp__` column is the log density estimated on that step's batch, not the exact one.
+
+## The result
+
+We ran the same model in four ways, all with 8 chains on a laptop processor:
+
+| | `alpha` | `beta[3]` | `beta[4]` | Time |
+| --- | --- | --- | --- | --- |
+| Stan model, NUTS | −0.3073 ± 0.0078 | 0.5946 ± 0.0081 | 1.0269 ± 0.0092 | 75 s |
+| Target, `mala` (all data) | −0.3072 ± 0.0077 | 0.5944 ± 0.0080 | 1.0269 ± 0.0089 | 12 s |
+| Batches, `sgld()` | −0.3072 ± 0.0079 | 0.5945 ± 0.0085 | 1.0273 ± 0.0094 | 90 s |
+| Batches, `sghmc()` | −0.3072 ± 0.0079 | 0.5945 ± 0.0084 | 1.0273 ± 0.0094 | 86 s |
+
+(Mean ± standard deviation. 1,000 draws per chain for NUTS and `mala`, 2,000 for the others.
+The Stan time includes compiling the model.)
+
+- The **means** are right with batches too.
+- The **standard deviations** are 3 to 6% too large. This is the error that `noise = 0.1`
+  allows: the variance about 10% too large, so the standard deviation about 5%.
+- **`mala` on all the data was the fastest**, and exact. It ran on the same `clicks.lapsampler`,
+  with `rest : mala();`: a kernel that does not read batches uses all the data in each step.
+
+## When is it worth it?
+
+**Less often than you may think.** One step with batches is cheaper, by the factor $N / n$.
+But the steps also have to be smaller, so you need about $N / n$ times as many. In the end, the
+work for one independent draw is about the same. The table above shows this: 100,000
+observations is not yet "large" for a sampler that uses all the data.
+
+Batches can help if
+
+- one evaluation of the log density takes **seconds**, and you need a first answer soon,
+- your model is a **neural network**, where an approximate posterior is often the only one you
+  can get. Even then, the built-in kernels mix slowly, and short runs give too little
+  uncertainty: see [the example](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
+
+For everything else, write an ordinary target and use `mala`, or keep the model in Stan.
+
+## Your own kernel
+
+`sgld` and `sghmc` are ordinary kernels, written in the kernel language. A kernel of your own
+reads batches when its first line says so: `kernel k : jax uses batches { ... }`.
+[Kernels for batches of data](/lapkernel/advanced/batches/) shows how.

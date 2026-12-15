@@ -78,6 +78,19 @@ Stan does not have these two. They count how often your model was evaluated for 
 
 With `--thin`, a saved draw also carries the cost of the steps that were left out.
 
+### Your own statistics
+
+A kernel can report a value of its own with [`stat("name", value)`](/lapkernel/write/adapt/). Each name gets a column `stat_name__`, after the
+columns above. For a kernel that calls `stat("jump", ...)` in its step:
+
+```
+lp__,accept_stat__,stepsize__,treedepth__,n_leapfrog__,divergent__,energy__,n_grad__,n_logp__,stat_jump__,x.1,x.2,x.3
+```
+
+- `stat("accept", a)` gets no column of its own: it is `accept_stat__`.
+- If a step does not report a name, its value in that row is `NaN`.
+- If several blocks of a `.lapsampler` report the same name, the column holds their average.
+
 ### Your parameters
 
 They are in the same order and have the same names as in Stan. An element of a vector is written as `beta.1`, and an element of a matrix as `m.1.2`.

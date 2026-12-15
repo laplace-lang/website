@@ -315,21 +315,10 @@ error: `over_time` needs the return size of `height_and_rate` (used via `@wait(f
   cannot call itself, and cannot be passed as an argument.
 - **No arrays as a result.** The function you pass can take arrays, but it has to return a
   number, a vector, a row vector or a matrix.
-- **No distributions.** Functions whose names end in `_lpdf` or `_lpmf` cannot be passed,
-  and cannot take a function themselves.
+- **Distributions: only as the one taking a function.** A function whose name ends in
+  `_lpdf` or `_lpmf` cannot be passed. It can take a function itself, but then call it
+  with `target +=`, for example `target += ev_lpdf(y | mu, add_one);`. Laplace refuses
+  `y ~ ev(mu, add_one)` and says so.
 
-There is one more case to watch out for. Do not put one such call directly inside
-another:
-
-```laplace
-// Does not work: one call inside the other
-real y = twice(twice(1, add_one), double_it);
-```
-
-Use a variable for the first result instead:
-
-```laplace
-// Works
-real x = twice(1, add_one);
-real y = twice(x, double_it);
-```
+One such call may sit inside another: `twice(twice(1, add_one), double_it)` gives two
+copies of `twice`, one for each function.

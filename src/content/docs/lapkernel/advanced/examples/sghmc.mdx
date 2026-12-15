@@ -162,7 +162,7 @@ The version that comes with Laplace finds its own scales and step size:
 rest : sghmc(noise = 0.1, friction = 1);
 ```
 
-In a logistic regression, it worked well, like `sgld`. But **it fails for neural networks** at the moment, for [the same reason](/lapkernel/advanced/examples/sgld/#the-built-in-sgld). Use the kernel from this page there.
+In a logistic regression, it worked well, like `sgld`. On the network from the SGLD page, it gave the same result as `sgld()`: right where there is data, but a standard deviation of 0.159 in the gap, where NUTS gives 0.273. It has [the same problem](/lapkernel/advanced/examples/sgld/#the-built-in-sgld). For networks, use the kernel from this page and check the uncertainty.
 
 ## When to use it
 

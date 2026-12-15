@@ -127,6 +127,6 @@ of your own or one built into Stan. Stan will then report that `logistic` does n
 exist. Add the prefix to fix it.
 
 <Aside type="caution">
-Do not put spaces around the colons. `curves::logistic(...)` works, but
-`curves :: logistic(...)` is not recognised and fails in Stan.
+Do not put spaces around the colons. `curves::logistic(...)` works, and
+`curves :: logistic(...)` is an error: "has spaces around `::`, so it is not read as a call".
 </Aside>

@@ -200,7 +200,3 @@ Here is the difference for 20 parameters where each one is strongly related to t
 | The posterior is almost normal, and you have a kernel with a dense metric | `optimize` with `metric = hessian` |
 | A hierarchical model | Not `optimize` |
 
-<Aside type="note" title="Known problem">
-In this version, `nuts` refuses to start exactly at a peak, where the gradient is zero. The message is `Could not initialize state because of bad initial gradient`. If you see it, use
-`adapt(hmc())` instead, or remove `init`.
-</Aside>

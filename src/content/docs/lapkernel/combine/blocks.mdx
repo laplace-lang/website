@@ -100,7 +100,7 @@ Laplace checks these before it starts:
 **1. Every parameter belongs to exactly one block.** If you forget one, Laplace tells you which:
 
 ```
-jumps.lapsampler:2:3: parameter(s) `z` are in no block (D2); add them to a block or end with `rest : <kernel>`
+jumps.lapsampler:2:3: parameter(s) `z` are in no block; add them to a block or end with `rest : <kernel>`
 ```
 
 We recommend that you always end with `rest`. Then you cannot forget a parameter, even if you change the model later.

@@ -84,9 +84,9 @@ A list always goes in square brackets, even if it has only one name in it: `[sun
 Unlike `@use`, which goes outside of the blocks, `@expand` goes **inside** a block. The
 new lines appear exactly where you wrote it.
 
-<Aside type="caution">
-Always put `@expand` on a line of its own. Laplace 0.5.0 replaces the whole line, so
-anything you write in front of it on the same line is lost, without a warning.
+<Aside type="note">
+`@expand` goes on a line of its own. Laplace replaces the whole line, so code in front of
+it on the same line is refused with an error.
 </Aside>
 
 ## What Laplace generates

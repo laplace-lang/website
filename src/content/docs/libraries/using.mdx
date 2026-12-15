@@ -165,8 +165,8 @@ changed the files without giving them a new version, Laplace stops and tells you
 
 <Aside type="caution">
 `laplace install` only reads `laplace.lock`, so share this file together with your project. If it
-is missing, the command says `installed 0 packages` and does nothing. In that case, add the
-libraries again.
+is missing, `install` stops and says so. Then run `laplace update`, which finds the versions again
+and writes a new lock.
 </Aside>
 
 ## Updating a library

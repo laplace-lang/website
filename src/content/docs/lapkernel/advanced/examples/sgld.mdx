@@ -191,9 +191,19 @@ rest : sgld(noise = 0.1);
 
 For a logistic regression with 5,000 observations, it worked without any tuning: all means were right, and the standard deviations were only 4 to 7% too large.
 
-<Aside type="danger" title="Do not use the built-in version for neural networks yet">
-On the network of this page, the built-in `sgld` and `sghmc` failed completely. The weights grew to more than 10<sup>100</sup>, without an error message. The likely reason: they use one curvature for the whole posterior, and in a network, it is almost 0 in some directions and places. Then the steps become huge. Until this is solved, use the simple kernel from this page with a small `eps`,
-and always look at the values.
+On a neural network, it also works, but it is **too sure in the gap**. We ran it on a network like the one of this page: 8 hidden units, 1,000 observations, and the same gap between −0.6 and 0.6. These are the standard deviations of the curve at $x = 0$, in the gap, with 8 chains each:
+
+| Sampler | Steps per chain | Standard deviation | R-hat | Time |
+| --- | --- | --- | --- | --- |
+| NUTS, all data | 2,000 | 0.273 | 1.00 | 9 min |
+| The kernel from this page, `eps = 0.00001` | 600,000 | 0.318 | 1.04 | 39 s |
+| `sgld()` | 420,000 | 0.157 | 1.10 | 32 s |
+| `sgld()` | 1,620,000 | 0.188 | 1.01 | 69 s |
+
+Where there is data, all of them agree with NUTS (0.022 to 0.024). In the gap, the built-in version gives about a third less uncertainty than it should, even when it runs four times as long. The simple kernel from this page is closer there, a little too unsure instead of too sure, as we saw above.
+
+<Aside type="caution" title="For neural networks, check the uncertainty">
+The built-in `sgld` adapts one scale for each parameter during warmup. For a regression, this is what makes it work without tuning. In a network, the curvature changes from place to place, and the likely reason is that one scale per parameter cannot fit all of them. Use the simple kernel from this page for networks, or run `sgld()` much longer and compare.
 </Aside>
 
 ## Choosing `eps`

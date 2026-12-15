@@ -208,10 +208,10 @@ You only need the column `result` and the last line. The model is always the sam
 
 With `wrong_walk`, all ten parameters get a `FAIL`, and the last line says `ranks are NOT uniform`.
 
-<Aside type="caution" title="A wrong alarm is possible">
-The explanation above needs **independent** draws. A slow kernel gives draws that are similar to each other, and then the test fails, although the kernel is correct.
+<Aside type="note" title="Slow kernels">
+The explanation above needs **independent** draws. A slow kernel gives draws that are similar to each other, and then the ranks are not uniform, although the kernel is correct.
 
-This really happens: without `--sbc-warmup` and `--sbc-thin`, our correct `walk` fails in 8 of 10 parameters. So if you see a `FAIL`, first repeat it with a larger `--sbc-thin`, for example 20, 50 or 100. If the failure stays, the kernel is wrong.
+Laplace measures this (the column "kept ESS"). When the kept draws are not independent enough, the verdict is `INCONCLUSIVE` instead of "does not target the posterior", with the `--sbc-thin` to try next. Our correct `walk`, with the default `--sbc-thin 4`, gets exactly this. Run it again as told; only a failure with independent draws means that the kernel is wrong.
 </Aside>
 
 ## Which one should I use?

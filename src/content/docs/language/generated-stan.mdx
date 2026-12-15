@@ -3,8 +3,6 @@ title: "Reading the generated Stan"
 description: "What is in the compiled .stan file, and how to find your way around it."
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
 Laplace gives you a normal Stan file. It is meant to be opened and read: there is nothing
 hidden in it, and nothing in it that only Laplace understands.
 
@@ -124,9 +122,16 @@ Laplace does not check your Stan code. That is the job of Stan's own compiler, a
 sees the compiled file. So when there is a mistake in your model, the line number in the
 error belongs to `build/ripe.stan`, and not to `ripe.laplace`.
 
-Say you wrote `ripe(day)` by mistake. Stan tells you:
+Say you wrote `ripe(day)` by mistake. Run the build with `--validate`, and Laplace asks
+Stan's compiler to check the file straight away:
+
+```sh
+laplace build ripe.laplace --validate
+```
 
 ```
+wrote build/ripe.stan (33 lines, 1 dependency + 1 transitive)
+error: stanc reported errors in build/ripe.stan:
 Semantic error in 'build/ripe.stan', line 32, column 14 to column 23:
    -------------------------------------------------
     30:  generated quantities {
@@ -141,21 +146,19 @@ Ill-typed arguments supplied to function "ripe":
 Available signatures:
 (real) => real
   The first argument must be real but got vector
+note: line 32 of the compiled output is ripe.laplace:20
 ```
 
-To fix it:
+The message is Stan's, so it names `build/ripe.stan`. The last line is Laplace's: it tells
+you that the mistake is on line 20 of `ripe.laplace`. Correct it there, and build again.
 
-1. Look at the line that Stan shows. Your own code is unchanged, so you will recognise it.
-2. Find the same line in your `.laplace` file, and correct it there.
-3. Run `laplace build` again.
+`--validate` needs Stan's compiler, `stanc` (see [Installation](/start/installation/#install-stan)).
+Without it, you see the same error from `cmdstanr` or CmdStanPy when they compile the model,
+but only with the line of `build/ripe.stan`. Your own code is unchanged there, so you will
+recognise the line.
 
 If the error is in a function with a library's name in it, such as `curves__logistic`, look
 at the comment above that function. It tells you which library, file and line to look at.
-
-<Aside type="tip">
-Run `laplace build ripe.laplace --validate` to have Stan check the file straight away. You
-need to have Stan's compiler, `stanc`, installed for this.
-</Aside>
 
 ## The same input gives the same file
 

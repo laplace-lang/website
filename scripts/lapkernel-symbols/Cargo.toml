@@ -1,0 +1,12 @@
+[package]
+name = "lapkernel-symbols"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not part of the compiler's workspace: a tool of the website.
+[workspace]
+
+[dependencies]
+laplace-sampler-syntax = { path = "../../../laplace/laplace-sampler-syntax" }
+serde_json = "1"

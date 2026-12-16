@@ -12,7 +12,7 @@ The code in a kernel looks like Stan, and most of it works as you expect. This p
 | In Stan | In a kernel |
 | --- | --- |
 | `target +=` and `~` | Not available. A kernel does not define a model. |
-| `print( ... )` | Not available |
+| `print( ... )` | The same: it writes to the terminal, for finding mistakes |
 | `q[1:3]` | Not available. Use `head`, `tail` or `segment`. |
 | `x'` (transpose) | Not available. Use `dot_product`, `crossprod`, ... |
 | `a ? b : c` | Not available. Use `if`, or `select(a, b, c)`. |

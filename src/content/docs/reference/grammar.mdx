@@ -3,6 +3,250 @@ title: "Grammar"
 description: "The syntax Laplace adds to Stan."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["library block, imports, pub, func parameters, @template, @macro"]} />
+Laplace is Stan with a few additions. This page lists every one of them, with its exact form and
+its rules, and links to the page that explains it. Everything not on this page is plain Stan:
+Laplace passes it through without reading it.
+
+The forms are written like this: `<name>` is something you fill in, `[ ... ]` is optional, `...`
+means "more of the same", and `|` separates choices.
+
+## Files
+
+| File | What it is | What it may contain |
+| --- | --- | --- |
+| `.laplace` | A model | The Stan blocks, plus one `library { }` block and `@use` lines. Its own `functions { }` block may use `func` parameters and sized return types. |
+| `.laplacelib` | A library file | Function definitions, bare or inside one `functions { }` block; `pub`; `@template` and `@macro` definitions; one `library { }` block. **Not** `data`, `transformed data`, `parameters`, `transformed parameters`, `model` or `generated quantities`. |
+| `.stan` in a package | A library file in plain Stan | Functions only, made public by [`exports`](/reference/manifest/#exports). No imports, no `pub`, no `__` rule. |
+| `.laplacetest` | A library's tests, in `tests/` | One optional `library { }` block and `test` items. See [Tests](#tests). |
+
+The words `library`, `import`, `pub`, `func`, `test` and the `@` words below are Laplace's.
+Everything else keeps its meaning from Stan.
+
+## Reserved names
+
+- **`__` (two underscores)** is reserved for names that Laplace writes. An identifier with `__` in it
+  is an error in `.laplace` and `.laplacelib` files, and so is a package name with `__`. Plain `.stan`
+  files in a package are exempt.
+- **`@` words** are reserved. Only `@use`, `@expand`, `@template`, `@macro` and `@wait` exist; any
+  other `@` word in code is an error. Inside comments and strings, `@` words are ignored, which is
+  what lets [doc comments](/language/doc-comments/) use `@brief` and `@param`.
+
+## The library block
+
+[Explained here](/language/library-block/).
+
+```text
+library {
+  import <package>[@<version>]
+  ...
+}
+```
+
+- At most one per file, outside the other blocks. It is removed from the compiled file.
+- One `import` per line, or several on a line separated by `;`. `//` comments are allowed;
+  `/* */` comments are not.
+- `<package>` must be one of your project's own dependencies (`root` in
+  [`laplace.lock`](/reference/lockfile/)); in a `.laplacelib`, one of the package's own
+  `[dependencies]`. The libraries those use are compiled in, but you cannot import them.
+- `@<version>` is three numbers, such as `curves@0.2.0`. It does not choose the version: it is a
+  check, and the build stops if the lock pins a different one.
+- The same package imported twice is an error.
+
+## Calling a library
+
+[Explained here](/language/namespaces/).
+
+```text
+<package>::<name>(<arguments>)
+<expression> ~ <package>::<distribution>(<arguments>)
+```
+
+- `<name>` must be public in that package: `pub` in a `.laplacelib`, or listed in `exports` for a
+  `.stan` file. A private one is an error that says where it is defined.
+- A distribution `foo_lpdf` (or `_lpmf`, `_lcdf`, `_lccdf`, `_rng`, ...) is called with the same
+  suffix as in Stan: `noise::robust_lpdf(y | mu, s)`, or `y ~ noise::robust(mu, s)`.
+- In the compiled file, `<package>::<name>` becomes `<package>__<name>`. Every function of a library
+  gets this prefix, private ones too, so two libraries never clash.
+
+## pub
+
+[Explained here](/language/visibility/).
+
+```text
+pub <return type> <name>(<parameters>) { ... }
+pub @template <name>(...) { ... }
+pub @macro <name>(...) : stmt in <blocks> { ... }
+```
+
+- Only in `.laplacelib` files. In a `.laplace` file it is an error: a model's functions are not
+  exported anywhere.
+- Without `pub`, an item is private: the library itself can use it, nobody else can.
+- All definitions of one name (its overloads) must agree: all `pub`, or none.
+- `pub` never appears in the compiled file.
+
+## Functions as arguments
+
+[Explained here](/language/functions-as-arguments/).
+
+A parameter that takes a function:
+
+```text
+func(<type>, ...) -> <return type> <name>
+```
+
+For example `func(vector, real) -> vector curve`. Inside the function it is only called,
+`curve(t, h)`. At the call site, the function is passed by name, without brackets:
+`growth(day, 50, curves::logistic)` or `growth(day, 50, my_curve)`.
+
+Laplace writes one copy of the function for each function passed to it, named
+`<function>__<passed function>`, and leaves the original out of the compiled file.
+
+Rules:
+
+- The parameter can only be called: not stored, returned, or passed on.
+- A function that takes a function cannot call another one that does, cannot call itself, and cannot
+  be passed itself.
+- `func` inside a `func` type is not allowed.
+- Stan's built-in functions cannot be passed, and neither can `_lpdf`/`_lpmf` functions.
+- The passed function returns a number, a vector, a row vector or a matrix (not an array).
+
+### Sized return types and `@wait`
+
+```text
+<type>[<size>, ...] <name>(<parameters>) { ... }
+```
+
+A return type can carry a size, such as `vector[2] pair(real x)`. Laplace reads it and removes it;
+the compiled file has `vector pair(real x)`. Laplace does not check that the size is right.
+
+Inside a function with a `func` parameter `f`, `@wait(f)` stands for the type that the passed
+function returns, with its size:
+
+| Form | Becomes, for a function returning `vector[2]` or `matrix[2, 3]` |
+| --- | --- |
+| `@wait(f)` | `vector[2]` |
+| `@wait(f).size` | `2` (vectors and row vectors) |
+| `@wait(f).rows`, `@wait(f).cols` | `2`, `3` (matrices) |
+
+When the size depends on the passed function's own `int` arguments, such as
+`vector[K] f(real t, int K)`, only the declaration form works, `@wait(f) r = f(t, K);`, where
+Laplace can see the actual value of `K`.
+
+## Templates
+
+[Explained here](/language/templates/).
+
+Definition, in a `.laplacelib`:
+
+```text
+[pub] @template <name>($<placeholder>: ident | expr, ...) {
+  <block> {
+    <statements>
+  }
+  ...
+}
+```
+
+Use, in a `.laplace`, outside all blocks:
+
+```text
+@use <package>::<name>(<argument>, ...);
+```
+
+- `<block>` is any of `data`, `transformed data`, `parameters`, `transformed parameters`, `model`,
+  `generated quantities`, each at most once.
+- Placeholders: `$name` anywhere in the body; `${name}` to build a longer name, as in
+  `${name}_raw` (only from an `ident` placeholder).
+- An `ident` argument is a name. An `expr` argument is one expression or a distribution: no `;` and
+  no `~`, brackets balanced. Laplace adds brackets around it unless it is a single name, number or
+  call, so `2 * $k` with `1 + 2` gives `2 * (1 + 2)`.
+- Every variable the template declares is named from an `ident` placeholder (`for` loop counters
+  excepted), and the body cannot use the model's variables: only placeholders, its own declarations,
+  loop counters and function calls.
+- The `@use` line ends with `;`, and its pieces go at the top of each block, in the order of the
+  `@use` lines. Missing blocks are created.
+- A name the template declares that the model, or another `@use`, already declares is an error.
+- Calls in the body resolve in the template's own library, so a template can call that library's
+  private functions without a prefix.
+- A template cannot use another template. A declared placeholder that the body never uses is a
+  warning.
+
+## Macros
+
+[Explained here](/language/macros/).
+
+Definition, in a `.laplacelib`:
+
+```text
+[pub] @macro <name>([each] $<placeholder>: ident | expr, ...) : stmt in <block>, ... {
+  <statements>
+}
+```
+
+Use, in a `.laplace`, inside a block, on a line of its own:
+
+```text
+@expand <package>::<name>(<argument>, ...);
+```
+
+- `: stmt` is required; it is the only kind today.
+- `in <block>, ...` lists the blocks the macro can be used in. Each statement of the body must be
+  allowed in each of them, otherwise the definition is an error: `~` and `target +=` only in
+  `model`, other statements not in `data` or `parameters` (those blocks only declare), and an
+  `_rng` call only in `transformed data` and `generated quantities`.
+- At most one placeholder is marked `each`. Its argument is a list in square brackets,
+  `[a, b, c]`, even for one element, and the body is written once per element. An empty list is an
+  error.
+- The `@expand` line ends with `;`, like `@use`. It is replaced by the statements, with the same
+  indentation. Code in front of `@expand` on the same line is an error; code after it is kept, on
+  the next line.
+- Placeholders, the naming rule, the no-capture rule and name clashes work as for templates.
+
+## Doc comments
+
+[Explained here](/language/doc-comments/).
+
+```text
+// @laplace
+// @brief <one sentence>
+// @param <name> <description>
+// @return <description>
+// @example <code>
+// @math <LaTeX>
+<the function>
+```
+
+- The comment starts with `@laplace` and sits directly above the function, with no empty line in
+  between. `/** ... */` works the same.
+- A description continues on the next lines, up to the next `@` word.
+- They are comments: the compiler ignores them, and `laplace doc` reads them.
+
+## Tests
+
+[Explained here](/libraries/testing/). In `tests/*.laplacetest`:
+
+```text
+library {
+  import <package>
+}
+
+test "<description>" {
+  <Stan statements>
+}
+...
+```
+
+- The package being tested is imported automatically. The `library { }` block is only for its own
+  dependencies.
+- The body is ordinary Stan, as in `transformed data`, plus the checks `expect_near`,
+  `expect_rel_near`, `expect_eq` and `expect_true`.
+- Each test runs once, in its own scope. Nothing else is allowed at the top level of the file.
+- The slot before `test` is reserved for attributes, such as `@<word> test "..." { }`; none exist
+  yet, so any attribute is an error.
+
+<Aside type="note">
+The `.lapkernel` and `.lapsampler` languages are not extensions of Stan. They have their own
+[reference page](/reference/lapkernel/).
+</Aside>

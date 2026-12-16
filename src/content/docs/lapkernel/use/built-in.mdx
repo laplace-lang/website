@@ -1,11 +1,12 @@
 ---
 title: "The built-in samplers"
-description: "How nuts, hmc, mala and rwm work, their settings, and when to use each of them."
+description: "How nuts, hmc, mala and rwm work, their settings, and when to use each of them; and four more for special cases."
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Laplace comes with four samplers. To see the list in the terminal, run `laplace sampler list`.
+Laplace comes with four general samplers, and [four more for special cases](#four-more-for-special-cases). To see the
+list in the terminal, run `laplace sampler list`.
 
 | Name | Full name | How it moves | Uses the gradient |
 | --- | --- | --- | --- |
@@ -191,6 +192,76 @@ With 1,000 draws, which is the default, `mala` and `rwm` are often not finished.
 1.05, and `rwm` an ESS of 6 and an R-hat of 1.66. Give them many more draws, and more warmup.
 </Aside>
 
+## Four more, for special cases
+
+These four are built in as well, but they only work in a particular setting: two need a
+[population](/lapkernel/combine/population/), and two need a [target with batches](/backends/batches/) on the JAX
+backend. `laplace sampler doc <name>` shows their settings in the terminal.
+
+| Name | Full name | Needs | Backend |
+| --- | --- | --- | --- |
+| [`demc`](#demc-and-demcz) | Differential-evolution MCMC | `population { }` | CPU |
+| [`demcz`](#demc-and-demcz) | DE-MC with a shared archive | `population { }` with `shared_archive { }` | CPU |
+| [`sgld`](#sgld-and-sghmc) | Stochastic-gradient Langevin dynamics | a `target` with `batch(n)` | JAX |
+| [`sghmc`](#sgld-and-sghmc) | Stochastic-gradient Hamiltonian Monte Carlo | a `target` with `batch(n)` | JAX |
+
+### `demc` and `demcz`
+
+Many chains run side by side and learn the shape of the posterior from each other. A chain jumps along the
+difference between two other chains (`demc`), or between two earlier positions kept in a shared archive (`demcz`).
+They use no gradient, so they suit models whose gradient is expensive or unreliable.
+
+```lapsampler
+sampler pop {
+  kernel {
+    rest : adapt(demcz());
+  }
+  population {
+    size = 16;
+    shared_archive { thin = 10; }
+  }
+}
+```
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `scale` | A factor on the jump $2.38 / \sqrt{2d}$. Warmup tunes it so that about a quarter of the jumps are accepted. | 1 |
+| `noise` | The standard deviation of a small random shift added to every jump | 0.0001 |
+| `p_jump` | The probability of a jump of the full difference, which lets a chain move between peaks | 0.1 |
+
+[Combining samplers: populations](/lapkernel/combine/population/) explains `population { }`, and
+[Population kernels](/lapkernel/advanced/population/) how such kernels are written.
+
+### `sgld` and `sghmc`
+
+For large data sets: each step reads a random batch of the data instead of all of it. Neither accepts or rejects,
+so their results are approximate; see their pages for how good the approximation is.
+
+```lapsampler
+sampler sg {
+  target {
+    data {
+      int<lower=1> N;
+      batch(100) { vector[N] y; }
+    }
+    parameters { real mu; }
+    log_prior = ./model.lapkernel::prior(mu);
+    log_likelihood = ./model.lapkernel::likelihood(y, mu);
+  }
+  kernel {
+    rest : sgld(noise = 0.2);
+  }
+}
+```
+
+| Setting | Kernel | Meaning | Default |
+| --- | --- | --- | --- |
+| `noise` | both | How much of the random noise of a step may come from the batches. The posterior variance comes out about $1 + \text{noise}$ times too large. | 0.1 |
+| `friction` | `sghmc` | The friction per unit of time; 1 is about critically damped | 1 |
+
+[SGLD](/lapkernel/advanced/examples/sgld/) and [SGHMC](/lapkernel/advanced/examples/sghmc/) describe them in full,
+and [Batches](/backends/batches/) the targets they need.
+
 ## Which one should I choose?
 
 | Your situation | Try |
@@ -199,6 +270,8 @@ With 1,000 draws, which is the default, `mala` and `rwm` are often not finished.
 | The gradient is very expensive, and there are few parameters | `rwm` |
 | You need a cheap step for one block of a combination | `mala` or `rwm` |
 | You know how far the sampler should go | `hmc` |
+| No usable gradient, and several peaks | `demc` or `demcz` in a population |
+| Very large data, JAX backend | `sgld` or `sghmc` |
 
 ## Further reading
 

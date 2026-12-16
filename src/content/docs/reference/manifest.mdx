@@ -3,6 +3,228 @@ title: "laplace.toml"
 description: "The project and package manifest format."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Every key, with examples"]} />
+`laplace.toml` is the file you edit by hand. A **project** uses it to say which libraries it needs.
+A **package** (a library, a kernel package or a model package) also uses it to say what it is. It
+is a [TOML](https://toml.io) file at the top of the folder.
+
+The other file, [`laplace.lock`](/reference/lockfile/), is written by Laplace. The commands that
+change `laplace.toml` for you are [`laplace add`, `update` and `remove`](/reference/cli/#dependencies).
+
+## A project
+
+```toml title="garden/laplace.toml"
+laplace = ">=0.5"
+
+[dependencies]
+curves = "^0.2.0"
+noise = { git = "https://github.com/your-name/noise", tag = "v0.1.0", subdir = "lib" }
+helpers = { path = "../helpers" }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `laplace` | Which versions of the compiler can build this project, as a [range](#version-ranges). An older compiler stops with a message that tells you to update it. |
+| `[dependencies]` | The libraries the project uses, one line each. See [Dependencies](#dependencies). |
+
+Both keys are optional. A project without `laplace.toml` is a project without libraries;
+`laplace add` creates the file.
+
+Other keys are ignored, so that a newer compiler can add keys that older ones skip. `build`,
+`install`, `add`, `update` and `remove` warn about each one, so a misspelling does not go unnoticed:
+
+```
+warning: laplace.toml: `laplce` is not a key laplace 0.5.0 knows, so it is ignored (did you mean `laplace`?)
+```
+
+## A package
+
+```toml title="curves/laplace.toml"
+name = "curves"
+version = "0.2.0"
+description = "Growth curves for plants and animals"
+authors = ["Your Name <you@example.org>"]
+license = "MIT"
+repository = "https://github.com/your-name/curves"
+credits = ["gompertz is adapted from <project> by <author>, BSD-3-Clause"]
+laplace = ">=0.4"
+
+[dependencies]
+noise = "^0.1.0"
+```
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | yes | The name people write in `import` and before `::`. See [Names](#names). |
+| `version` | yes | The version, with all three numbers: `0.2.0`, not `0.2` (which is an error). `laplace release` raises it for you. |
+| `description` | no | One line that says what the package is for. Shown by `laplace info` and `laplace search`. |
+| `authors` | no | One string per author: `"Name"` or `"Name <email>"`. |
+| `license` | no | An [SPDX expression](https://spdx.org/licenses/), such as `"MIT"` or `"MIT OR Apache-2.0"`. |
+| `repository` | no | Where the source lives, as a web address. |
+| `credits` | no | Code taken from elsewhere: one line each, with where it comes from and its license. |
+| `laplace` | no | Which compiler versions can build this package, as a [range](#version-ranges). Required for kernel and model packages. |
+| `kind` | no | `"functions"` (the default), `"kernels"` or `"models"`. See [Kinds of package](#kinds-of-package). |
+| `exports` | no | The public functions of plain `.stan` files. See [exports](#exports). |
+| `[dependencies]` | no | The libraries the package uses, written exactly like a project's. |
+
+A build never fails because of `description`, `authors`, `license`, `repository` or `credits`.
+They are checked when you publish: `laplace release` refuses a license that is not a valid SPDX
+expression and a description of more than one line, and it warns when the license or the authors
+are missing. The [official registry](/libraries/publishing/) requires a license.
+
+`laplace init` writes a first `laplace.toml` for a folder of `.laplacelib` and `.stan` files, and
+fills in what it can find out without guessing (the license only when the `LICENSE` file is
+recognised for certain). `laplace new kernel` and `laplace new model` do the same for the other two
+kinds.
+
+A package folder can be a project at the same time. When you run `laplace add` inside a library,
+for its tests, only `[dependencies]` changes; the rest of the file stays as it is, comments
+included.
+
+### Names
+
+A package name starts with a letter, followed by letters, digits and `_`. Two underscores in a row
+are not allowed, because Laplace uses `__` in the names it writes into the `.stan` file
+(`curves::logistic` becomes `curves__logistic`). A `-` is not allowed either: `my-lib::f(` would read
+as a subtraction.
+
+The registry adds two rules: the name is in lower case, and it has at least three letters.
+
+A dependency must be added under the package's own name. If the folder `../helpers` holds a package
+named `tools`, `laplace add helpers --path ../helpers` stops and says so.
+
+### Kinds of package
+
+| `kind` | What the package holds | Needs |
+| --- | --- | --- |
+| `"functions"` | `.laplacelib` and `.stan` files at the top of the folder. Used from a model's `library { }` block. | nothing |
+| `"kernels"` | `kernels/*.lapkernel`, one kernel per file. Used from a `.lapsampler`'s `library { }` block, as `package::file_name`. | `laplace = ">=0.3"` |
+| `"models"` | `models/*.lapkernel`, with functions only. A [`target { }`](/backends/target/) names one of them as `package::function`. | `laplace = ">=0.5"` |
+
+Kernel and model packages have no `exports`, no `[dependencies]`, and no `.stan` or `.laplacelib`
+files. The `laplace` requirement keeps older compilers out: they do not know the kind and would
+install the package as an empty library.
+
+### Which files are read
+
+For a function library, Laplace reads every `.laplacelib` and `.stan` file **at the top of the
+package folder**, in the order of their file names, and treats them as one library. It warns about
+source files it does not read: `.laplacelib` files in subfolders and `.stanfunctions` files.
+
+Some folders have a fixed meaning: `tests/` holds the `.laplacetest` files that
+[`laplace test`](/libraries/testing/) runs, `kernels/` and `models/` hold `.lapkernel` files, and
+`build/` is where `laplace build` and `laplace test` write their output.
+
+### exports
+
+In a `.laplacelib` file, a function is public when you write `pub` in front of it
+(see [Visibility](/language/visibility/)). A plain `.stan` file has no `pub`, so its public functions
+are listed in `exports` instead:
+
+```toml
+name = "helpers"
+version = "0.1.0"
+exports = ["half", "third"]
+```
+
+Each name in `exports` must be defined in a `.stan` file of the package. Listing a function that a
+`.laplacelib` file defines is an error, not a second way of writing `pub`, so that there is only
+ever one place to look.
+
+## Dependencies
+
+A dependency is one line in `[dependencies]`. The name on the left is the package's name. There are
+three forms.
+
+### From the registry
+
+```toml
+curves = "^0.2.0"
+```
+
+A [version range](#version-ranges). Laplace picks the newest version in the
+[package index](https://github.com/laplace-lang/laplace-registry) that fits this range and every
+other range on `curves` in the project: there is only ever one version of each library (see
+[Dependencies and versions](/libraries/dependencies/)). Yanked versions are skipped, unless the
+lock already uses one.
+
+### From git
+
+```toml
+noise = { git = "https://github.com/your-name/noise", tag = "v0.1.0" }
+noise = { git = "https://github.com/your-name/noise", rev = "4be73824e2c9a348d8023f5c9f953120843e013a" }
+noise = { git = "https://github.com/your-name/noise", tag = "v0.1.0", subdir = "lib" }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `git` | The address of the repository: anything `git clone` accepts, also a folder on your computer. |
+| `tag` | The tag to use. |
+| `rev` | The commit to use. Give `tag` or `rev`, exactly one. A branch is not accepted, because it moves. |
+| `subdir` | Where the package's `laplace.toml` is, if it is not at the top of the repository. |
+
+A git dependency is used as it is: there is no range and no choice of version. Packages in the
+registry can only depend on other packages in the registry, by range.
+
+If the name is registered in the index and the git dependency points at a different repository,
+`laplace add` warns you. If something else in the project asks for the same name by range, it is an
+error, because one of the two would silently replace the other.
+
+### From a folder
+
+```toml
+helpers = { path = "../helpers" }
+helpers = { path = "../monorepo", subdir = "helpers" }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `path` | The package folder, relative to the folder of this `laplace.toml`. |
+| `subdir` | Where the package's `laplace.toml` is below `path`. |
+
+This is for writing a library and a model at the same time: the folder is read again on every
+`install`, `build` and `doc`, so your changes show up without a new version. The other side is that
+another computer does not have the folder. `laplace install` warns about it,
+`laplace install --locked` refuses, and `laplace release` refuses a package that has one.
+
+Only a project, or a package that is itself a path dependency, can have a path dependency.
+
+`subdir`, in both forms, is a plain path inside the repository or the folder: not empty, not
+absolute, without `..` and without `#`.
+
+## Version ranges
+
+`laplace` and registry dependencies take a range. A range is one or more conditions, separated by
+commas; a version fits when it meets all of them.
+
+| Range | Versions it accepts |
+| --- | --- |
+| `^1.4.0` | 1.4.0 and newer, but not 2.0 |
+| `^0.2.0` | 0.2.0 and newer, but not 0.3 |
+| `~1.4.0` | 1.4.0 and newer, but not 1.5 |
+| `=0.2.0` | only 0.2.0 |
+| `>=0.2` | 0.2.0 and everything newer |
+| `>=0.2, <0.5` | from 0.2.0 up to, but not including, 0.5.0 |
+| `1.4` or `1.4.0` | the same as `^1.4` or `^1.4.0` |
+| `*` | everything |
+
+<Aside type="caution">
+A range without an operator means `^`. So `laplace = "0.4"` does **not** mean "0.4 or newer": it
+means 0.4.x only, and compiler 0.5.0 refuses the project. For the compiler, write
+`laplace = ">=0.4"`. The message says so:
+
+```
+error: laplace.toml requires laplace 0.4, which ends before this compiler (laplace 0.5.0)
+  help: a range without an operator means `^0.4`, which does not include laplace 0.5.0; if newer compilers are fine, write `laplace = ">=0.4"`
+```
+</Aside>
+
+## Which command reads what
+
+| Command | What it reads in `laplace.toml` |
+| --- | --- |
+| `add`, `update`, `remove` | everything: they choose versions and write both files |
+| `install`, `build` | the `laplace` key, plus a warning when the lock no longer matches `[dependencies]`. What they use comes from the lock only. |
+| `doc` | the `laplace` key |
+| `release`, `publish` | the package keys, which they check |

@@ -1,0 +1,143 @@
+---
+title: "Kernels for batches of data"
+description: "Kernels that read only a part of the data in each step."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Each time a kernel asks for the log density, the model goes through **all** the data. With a thousand observations, this is nothing. With a hundred million, it takes seconds. (In this release, the whole data is still loaded into memory at once: batches save work, not memory. True batches that save memory are planned for a later version.)
+
+A **batch** is a small random part of the data, for example 100 observations. The kernels on this page read only one batch in each step. They are the sampling version of how neural networks are trained, and this is also where they are used most: for **Bayesian neural networks**, with many weights and a lot of data.
+
+There is a price: the result is only **approximate**. So this page also shows how large the error is, and how to control it.
+
+<Aside type="caution" title="Only on JAX">
+Batches need the [JAX backend](/backends/jax/), and a model that is written as a [`target`](/backends/target/) instead of in Stan. [Big data](/backends/batches/) shows how to set this up. This page is only about writing the kernel. All of this is experimental.
+</Aside>
+
+## The idea
+
+The log density of a model is a sum: the prior, and one term for each observation:
+
+$$
+\ell(q) = \log p(q) + \sum_{i=1}^{N} \log p(y_i \mid q) .
+$$
+
+If we take $n$ observations at random, and multiply their sum by $N / n$, we get an estimate of the whole:
+
+$$
+\hat{\ell}(q) = \log p(q) + \frac{N}{n} \sum_{i \in \text{batch}} \log p(y_i \mid q) .
+$$
+
+On average, it is correct. The gradient can be estimated in the same way. But each batch gives a slightly different value, so there is additional **noise**.
+
+## A first kernel
+
+This is the simplest one: a small step uphill, plus a random number. It is `mala` without accepting and rejecting.
+
+```lapis title="langevin.lapis" {1,6}
+kernel langevin : jax uses batches {
+  tuning {
+    real<lower=0> eps = 0.005;
+  }
+  step {
+    (real lp_est, vector[dim] g) = log_density_grad_batch(q);
+    move(q + 0.5 * eps^2 * g + eps * std_normal_rng(dim));
+  }
+}
+```
+
+Two things are new in the first line:
+
+- **`: jax`** says that this kernel can run on JAX. Laplace then checks [some additional rules](/backends/jax/).
+- **`uses batches`** says that it reads batches.
+
+In return, you get three new names:
+
+| Name | What it contains |
+| --- | --- |
+| `log_density_grad_batch(x)` | The estimated log density and gradient at `x`, from the batch of this step |
+| `data_size` | The number of all observations, $N$ |
+| `batch_size` | The number of observations in a batch, $n$ |
+
+There is **one batch for each step**. If you call the function twice in the same step, both calls see the same observations. So you can compare two points fairly. The next step gets a new batch.
+
+## Why there is no `propose`
+
+If you end such a kernel with `propose`, `check` refuses it:
+
+```
+langevin.lapis:7:5: `propose()` in a `uses batches` kernel: its accept test would compare noisy batch estimates, which is not a valid Metropolis-Hastings step. help: end the step with move()
+```
+
+To accept or reject correctly, you need the exact difference $\ell(q') - \ell(q)$. From a batch, you only get an estimate. If you use it in the rule, the mistakes do **not** cancel out, because the rule is not linear: $e^x$ turns noise into a systematic error.
+
+So these kernels always `move`. This is only acceptable if the steps are very small. For the same reason, `log_density`, `log_density_grad` and `leapfrog` are not available here: they would read all the data.
+
+## How large is the error?
+
+Two things make the result inexact.
+
+**The steps are not infinitely small.** In theory, this kernel is only correct for $\varepsilon \to 0$. `mala` repairs this by rejecting, which we cannot do.
+
+**The gradient is noisy.** This is usually the larger problem. In each step, the kernel adds random noise with the variance $\varepsilon^2$, which is correct. But the noise of the gradient comes on top. It is multiplied by $\tfrac{1}{2} \varepsilon^2$, so its variance is $\tfrac{1}{4} \varepsilon^4 V$, where $V$ is the variance of the estimated gradient. Compared
+with the correct noise, this is
+
+$$
+\frac{\tfrac{1}{4} \varepsilon^4 V}{\varepsilon^2} = \tfrac{1}{4}\, \varepsilon^2\, V .
+$$
+
+The variance of the draws is too large by this share. So we can predict the error.
+
+Let us check it. We take a linear regression with 10,000 observations, and batches of 100. There, $V \approx 250{,}000$. The correct standard deviation of the slope is 0.0204, from a run of `mala` with all the data:
+
+| `eps` | Standard deviation, predicted | Standard deviation, from the draws | ESS (200,000 draws) |
+| --- | --- | --- | --- |
+| 0.002 | 0.023 | 0.0225 | 569 |
+| 0.005 | 0.033 | 0.0327 | 3,373 |
+| 0.01 | 0.055 | 0.0565 | 13,149 |
+| 0.02 | 0.104 | 0.1199 | 65,363 |
+
+The posterior mean is always correct (0.535). But the uncertainty is **too large**, in the last line almost six times. And note that the effective sample size gets *better* as the result gets *worse*. It only says how fast the chain moves, and not where.
+
+To be exact, the steps must be small. Then the chain needs many steps. This is the basic dilemma of these methods.
+
+## The built-in kernels
+
+You do not have to find `eps` by hand. Laplace comes with two kernels that do it for you:
+
+- **`sgld`** ([explained here](/lapis/advanced/examples/sgld/)) is the kernel from above, with a scale for each parameter, and a step size that is calculated from the error that you allow.
+- **`sghmc`** ([explained here](/lapis/advanced/examples/sghmc/)) also keeps its direction from step to step.
+
+Their most important setting is `noise`. With the default, 0.1, the variance is about 10% too large, so the standard deviation is about 5% too large. With `sgld()` on the model above, we get 0.0211 instead of 0.0204.
+
+```lapsampler
+rest : sgld(noise = 0.05);
+```
+
+They work well for regression models. On neural networks, they sample the right posterior, but slowly: short runs give too little uncertainty where there is no data. See [the comparison](/lapis/advanced/examples/sgld/#the-built-in-sgld).
+
+## When is this useful?
+
+**Not as often as you may think.** One step is cheaper by the factor $N / n$. But because the steps have to be so small, you also need about $N / n$ times as many. In the end, you have not saved any work.
+
+In our example, `mala` with all the data gives the exact result, with an effective sample size of 11,084 from only 20,000 draws.
+
+Use batches if
+
+- one evaluation takes **seconds**, and you need a first answer soon,
+- your model is a **neural network**. Then an approximate posterior is often the only one that you can get. The page about [SGLD](/lapis/advanced/examples/sgld/) shows a complete example.
+
+## A little history
+
+Since the 1950s, engineers and statisticians have known that you can find the solution of an equation by small, noisy steps. Today, almost all neural networks are trained like this.
+
+In 2011, Max Welling and Yee Whye Teh noticed how little is missing to turn this into a sampler: **add some random noise of the right size** to each training step. Then the method does not stop at the best value, but wanders around it, like a sampler. Ten years later, their short article received a prize as one of the most influential of its conference.
+
+In 2014, Tianqi Chen, Emily Fox and Carlos Guestrin added a momentum, and so `sghmc` was born.
+
+## Further reading
+
+- M. Welling and Y. W. Teh (2011). *Bayesian Learning via Stochastic Gradient Langevin Dynamics.* International Conference on Machine Learning.
+- T. Chen, E. B. Fox and C. Guestrin (2014). *Stochastic Gradient Hamiltonian Monte Carlo.* International Conference on Machine Learning.
+- M. Betancourt (2015). *The Fundamental Incompatibility of Scalable Hamiltonian Monte Carlo and Naive Data Subsampling.* International Conference on Machine Learning. Why batches and long paths do not fit together.

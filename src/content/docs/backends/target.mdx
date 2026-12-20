@@ -12,7 +12,7 @@ in the same language as the kernels. This is called a **target**.
 A target has two parts:
 
 - **A function** that calculates the log density of the model: the priors and the
-  likelihood, added up. It lives in a `.lapkernel` file.
+  likelihood, added up. It lives in a `.lapis` file.
 - **A `target { }` section** in the `.lapsampler` file. It declares the data and the
   parameters, as Stan does, and says which function to call with them.
 
@@ -50,7 +50,7 @@ model {
 
 ### The function
 
-```lapkernel title="beans.lapkernel"
+```lapis title="beans.lapis"
 functions {
   vector logistic(vector t, real height, real midpoint, real speed) {
     return height * inv_logit(speed * (t - midpoint));
@@ -72,7 +72,7 @@ functions {
 - It takes the data and the parameters as ordinary arguments.
 - A function can call other functions, like `logistic` here.
 
-The functions are written in the [kernel language](/lapkernel/write/language/), which looks
+The functions are written in the [kernel language](/lapis/write/language/), which looks
 like Stan's. Most of Stan's functions and distributions are there, with the same names.
 
 ### The sampler file
@@ -91,7 +91,7 @@ sampler beans {
       real<lower=0> speed;
       real<lower=0> sigma;
     }
-    log_density = ./beans.lapkernel::beans(day, cm, height, midpoint, speed, sigma);
+    log_density = ./beans.lapis::beans(day, cm, height, midpoint, speed, sigma);
   }
   kernel {
     rest : mala();
@@ -205,16 +205,16 @@ beans.lapsampler:11:7: `simplex` is a Stan type that a target does not have in t
 ## `log_density`: connecting the two
 
 ```lapsampler
-log_density = ./beans.lapkernel::beans(day, cm, height, midpoint, speed, sigma);
+log_density = ./beans.lapis::beans(day, cm, height, midpoint, speed, sigma);
 ```
 
-**Where the function is.** `./beans.lapkernel::beans` means: the function `beans` in the
-file `beans.lapkernel`, next to the `.lapsampler` file. For a function from a
+**Where the function is.** `./beans.lapis::beans` means: the function `beans` in the
+file `beans.lapis`, next to the `.lapsampler` file. For a function from a
 [model package](#sharing-a-model-as-a-package), you write `package::function` instead. Just
 `beans(...)` is not enough:
 
 ```
-e1.lapsampler:14:5: say where `beans` is defined: `./file.lapkernel::beans(...)` for a local file, or `package::beans(...)` for an imported package
+e1.lapsampler:14:5: say where `beans` is defined: `./file.lapis::beans(...)` for a local file, or `package::beans(...)` for an imported package
 ```
 
 **What is passed.** Only names of data and parameters, separated by commas. No calculations:
@@ -252,11 +252,11 @@ operation, which a graphics card does in parallel. A loop over the observations 
 much slower on a graphics card, and `laplace sampler check` warns about it:
 
 ```
-warning: loop/radon.lapkernel:4:5: a loop in a target (`radon` reaches it): JAX runs its iterations one after another, typically 10-100x slower on a GPU than the same work on whole vectors. help: write it with vector operations, e.g. `normal_lpdf(y | mu, sigma)` over a vector `y` instead of a sum over `y[n]`
+warning: loop/radon.lapis:4:5: a loop in a target (`radon` reaches it): JAX runs its iterations one after another, typically 10-100x slower on a GPU than the same work on whole vectors. help: write it with vector operations, e.g. `normal_lpdf(y | mu, sigma)` over a vector `y` instead of a sum over `y[n]`
 ```
 
 **Files in the same folder share their functions.** The function can call any function from
-any `.lapkernel` file in the same folder. Two functions with the same name in that folder are
+any `.lapis` file in the same folder. Two functions with the same name in that folder are
 an error, so keep each model in a folder of its own.
 
 **Derived quantities are not saved.** The result files contain the parameters only. Values
@@ -269,7 +269,7 @@ from the draws, in R or Python. A target has no `generated quantities`.
 
 5,000 observations with 25 predictors, and an outcome that is 0 or 1:
 
-```lapkernel title="logistic.lapkernel"
+```lapis title="logistic.lapis"
 functions {
   /// Logistic regression with normal priors.
   real logistic(matrix X, array[] int y, real alpha, vector beta) {
@@ -284,7 +284,7 @@ sampler logistic {
   target {
     data { int<lower=1> N; int<lower=1> D; matrix[N, D] X; array[] int y; }
     parameters { real alpha; vector[D] beta; }
-    log_density = ./logistic.lapkernel::logistic(X, y, alpha, beta);
+    log_density = ./logistic.lapis::logistic(X, y, alpha, beta);
   }
   kernel { rest : mala(); }
 }
@@ -305,7 +305,7 @@ from a common distribution. As in Stan, the intercepts are written as
 `a = mu + tau * z` with standard normal `z`, which samples much better than
 `a ~ normal(mu, tau)`.
 
-```lapkernel title="radon.lapkernel"
+```lapis title="radon.lapis"
 functions {
   real radon(array[] int group, vector floor, vector y,
              real mu, real tau, vector z, real beta, real sigma) {
@@ -335,7 +335,7 @@ sampler radon {
       real beta;
       real<lower=0> sigma;
     }
-    log_density = ./radon.lapkernel::radon(group, floor, y, mu, tau, z, beta, sigma);
+    log_density = ./radon.lapis::radon(group, floor, y, mu, tau, z, beta, sigma);
   }
   kernel {
     rest : mala();
@@ -367,7 +367,7 @@ the result is wrong without a warning.
 100 points, and a smooth curve through them. The covariance matrix has to be built and
 factorised for every evaluation. This is the kind of model where a graphics card helps.
 
-```lapkernel title="gp.lapkernel"
+```lapis title="gp.lapis"
 functions {
   /// Gaussian-process regression: squared-exponential covariance plus noise.
   real gp(array[] real x, vector y, real rho, real alpha, real sigma) {
@@ -383,7 +383,7 @@ sampler gp {
   target {
     data { int<lower=1> N; array[] real x; vector[N] y; }
     parameters { real<lower=0> rho; real<lower=0> alpha; real<lower=0> sigma; }
-    log_density = ./gp.lapkernel::gp(x, y, rho, alpha, sigma);
+    log_density = ./gp.lapis::gp(x, y, rho, alpha, sigma);
   }
   kernel { rest : mala(); }
 }
@@ -403,14 +403,14 @@ in the function and in every function it calls:
 - **No random numbers.**
 
   ```
-  beans.lapkernel:3:19: `normal_rng()` draws random numbers, which is not allowed in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: a log density is deterministic; draws belong in a kernel
+  beans.lapis:3:19: `normal_rng()` draws random numbers, which is not allowed in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: a log density is deterministic; draws belong in a kernel
   ```
 
 - **No `while`, `break` or `continue`.** A `for` loop over a range that the data fixes is
   fine.
 
   ```
-  beans.lapkernel:6:5: `while` in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: JAX cannot differentiate a loop whose length depends on values; use `for` over a range fixed by the data
+  beans.lapis:6:5: `while` in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: JAX cannot differentiate a loop whose length depends on values; use `for` over a range fixed by the data
   ```
 
 - **Nothing from the sampler**, such as `q`, `lp` or `log_density()`. Those are for kernels.
@@ -435,7 +435,7 @@ laplace new model growth_curve --package growth
 ```
   created growth/README.md
   created growth/laplace.toml
-  created growth/models/growth_curve.lapkernel
+  created growth/models/growth_curve.lapis
   created growth/tests/growth_curve.test.toml
 test it with `laplace test` in the package directory
 ```
@@ -444,7 +444,7 @@ test it with `laplace test` in the package directory
 - growth/
   - laplace.toml `kind = "models"`
   - models/
-    - growth_curve.lapkernel the functions
+    - growth_curve.lapis the functions
   - tests/
     - growth_curve.test.toml the tests
   - README.md
@@ -460,10 +460,10 @@ kind = "models"
 laplace = ">=0.5"
 ```
 
-We put the bean model into `models/growth_curve.lapkernel`, with a description for each
+We put the bean model into `models/growth_curve.lapis`, with a description for each
 function:
 
-```lapkernel title="growth/models/growth_curve.lapkernel"
+```lapis title="growth/models/growth_curve.lapis"
 functions {
   /// An S-shaped growth curve: the height on each day.
   vector logistic(vector t, real height, real midpoint, real speed) {
@@ -486,7 +486,7 @@ functions {
 
 Every function in every file of `models/` belongs to the package. The file name is not part
 of the name: it is `growth::growth_curve` and `growth::logistic`. A model package holds only
-functions; kernels go into a [kernel package](/lapkernel/share/packages/).
+functions; kernels go into a [kernel package](/lapis/share/packages/).
 
 ### Testing it
 
@@ -578,7 +578,7 @@ laplace doc growth::growth_curve
 ```
 
 ```
-growth::growth_curve  (growth 0.1.0, models/growth_curve.lapkernel:10)
+growth::growth_curve  (growth 0.1.0, models/growth_curve.lapis:10)
 
   real growth_curve(vector day, vector cm, real height, real midpoint, real speed, real sigma)
 

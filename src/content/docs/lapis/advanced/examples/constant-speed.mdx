@@ -1,0 +1,176 @@
+---
+title: "Constant speed: MCLMC"
+description: "A sampler that never changes its speed, and never rejects."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+In HMC, a ball rolls through a valley. It gets faster on its way down, and slower on its way up.
+
+The kernel on this page does something unusual: the ball **always has the same speed**. The sides of the valley cannot slow it down. They can only **turn** it. And it never rejects a step.
+
+The method is called **MCLMC**, *microcanonical Langevin Monte Carlo*. It is one of the newest on these pages.
+
+<Aside type="caution" title="This kernel is approximate">
+All other kernels in this group are exact: with enough draws, you get the right answer. This one has a small error that does **not** disappear with more draws. Read [How large is the error?](#how-large-is-the-error) before you use it.
+</Aside>
+
+## The idea
+
+The memory of the kernel is a **direction**: an arrow $u$ with length 1. In each step:
+
+1. Turn the arrow a little towards the gradient, so uphill.
+2. Move in this direction, by the fixed distance `eps`.
+3. Turn the arrow again, with the gradient at the new place.
+4. Change the arrow a little, at random.
+
+Where the posterior is steep, the arrow turns quickly. Where it is flat, the ball goes straight on.
+
+Why does this give draws from the posterior? This is surprising, and the reason is below.
+
+## The code
+
+```lapis title="constant_speed.lapis"
+kernel constant_speed {
+  functions {
+    // turn the direction u towards the gradient g, for a time h
+    tuple(vector, real) turn(vector u, vector g, real h) {
+      int d = rows(u);
+      real size = norm2(g);
+      if (size == 0) {
+        return (u, 0);
+      }
+      vector[d] e = g / size;
+      real uphill = dot_product(e, u);
+      real delta = h * size / (d - 1);
+      real z = exp(-delta);
+      vector[d] r = (1 - z) * (1 + z + uphill * (1 - z)) * e + 2 * z * u;
+      real energy = (d - 1) * (delta + log(0.5 * (1 + uphill + (1 - uphill) * z^2)));
+      return (r / norm2(r), energy);
+    }
+  }
+  tuning {
+    real<lower=0> eps = 0.25 * sqrt(dim)
+      @adapt(step_size, stat = "error", target = 0.0005, increases = true);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    real<lower=0> L = sqrt(dim) @adapt(trajectory_length, from = "ess");
+  }
+  state {
+    vector[dim] u = std_normal_rng(dim);
+  }
+  step {
+    vector[dim] s = sqrt(m);
+    vector[dim] v = u / norm2(u);
+
+    // 1. half a turn, a move, and another half turn
+    (vector[dim] v1, real e1) = turn(v, s .* grad, eps / 2);
+    vector[dim] q_new = q + eps * (s .* v1);
+    (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+
+    if (is_inf(lp_new) || is_nan(lp_new)) {
+      stat("error", positive_infinity());
+      move(q);
+    } else {
+      (vector[dim] v2, real e2) = turn(v1, s .* grad_new, eps / 2);
+
+      // 2. how large was the error of this step?
+      stat("error", square(e1 + e2 - (lp_new - lp)) / dim);
+
+      // 3. forget a little of the direction
+      u = v2 + sqrt(expm1(2 * eps / L) / dim) * std_normal_rng(dim);
+      move(q_new);
+    }
+  }
+}
+```
+
+### Piece by piece
+
+**The function `turn`.** `e` is the direction uphill, and `uphill` says how well `u` already points there: 1 means exactly uphill, and −1 exactly downhill. `delta` is large if the hill is steep, or if we turn for a long time. The result is a mix of `e` and `u`, with length 1 again. If `delta` is 0, we get `u` back. If it is very large, we get `e`.
+
+The function also returns a second number, `energy`. We need it for the error.
+
+**The scale.** `s = sqrt(m)` contains the standard deviations. The gradient is multiplied by `s`, and the step too. So the ball moves in a space where all parameters have the same size.
+
+**Forgetting.** After the second turn, we add a small random vector. The distance `L` says how far the ball goes until it has forgotten its direction. If `L` is large, the random part is small.
+
+**`move`, always.** There is no accept or reject. Only if the new point is impossible does the chain stay.
+
+**The three settings.** All of them are learned:
+
+| Setting | Goal during warmup |
+| --- | --- |
+| `eps` | The error of one step should be about 0.0005 for each parameter. Here you see a [goal of your own](/lapis/write/adapt/#a-goal-of-your-own) in use. |
+| `m` | The variance of each parameter |
+| `L` | It is calculated from the [effective sample size](/lapis/advanced/memory/#learning-how-long-to-keep-a-direction) at the end of warmup |
+
+## Why it works
+
+The position changes in the direction $u$, and $u$ turns towards the gradient. With infinitely small steps, and $d$ parameters, this is
+
+$$
+\frac{dq}{dt} = u, \qquad
+\frac{du}{dt} = \frac{1}{d - 1}\, \big(\nabla \ell - (u \cdot \nabla \ell)\, u\big) .
+$$
+
+The second formula takes the gradient, and removes the part that points along $u$. So the length of $u$ stays 1.
+
+We show that the density $\pi(q)$, together with a uniform direction $u$, does not change under this movement. Imagine a fluid with the density $\pi$ that flows in this way. At each place, two things happen:
+
+- Because the fluid moves along $u$, it comes to places with a different density. The relative change is $u \cdot \nabla \ell$.
+- The directions are pulled together towards the gradient. On the sphere of all directions, this flow has the divergence
+  $$
+  \operatorname{div}_u\!\left(\frac{\nabla \ell - (u \cdot \nabla \ell)\, u}{d - 1}\right) = -\frac{(d - 1)\, (u \cdot \nabla \ell)}{d - 1} = -\, u \cdot \nabla \ell .
+  $$
+
+The two add up to 0. So the density stays the same everywhere. The factor $1 / (d - 1)$ is chosen for exactly this purpose. $\square$
+
+The random change of the direction is needed, too. Without it, the ball could run forever along the same closed path. And because the direction is uniform anyway, changing it at random does no harm.
+
+You also see a condition: there must be **at least 2 parameters**.
+
+## How large is the error?
+
+The proof is for infinitely small steps. The steps of the computer have a certain length, and there is no rejection to repair the difference. So there is an error.
+
+With 100 independent standard normal parameters, the variance should be 1. With the default goal, we got **1.03**, so 3% too much. For many purposes, this is small.
+
+But if the posterior changes its shape, it is different. In the [funnel](/lapis/advanced/curvature/#why-this-can-help), 2.28% of the draws should be in the narrow part. We got only 0.75%.
+
+So always compare with an exact sampler, at least once, for the numbers that you want to report.
+
+## How good is it?
+
+For the same 100 parameters, with about one gradient for each of 80,000 draws (NUTS: 20,000 draws, with 7 gradients each):
+
+| | ESS | per 1,000 gradients | Exact? |
+| --- | --- | --- | --- |
+| `mala` | 6,323 | 79 | Yes |
+| NUTS | 31,553 | 225 | Yes |
+| `constant_speed` | 18,145 | 227 | No, 3% error in the variance |
+
+Here, it is as good as NUTS. Its authors report large advantages for problems with a very large number of parameters, where NUTS needs longer and longer paths.
+
+But the step size that warmup finds is not very stable. In our runs, it was between about 4 and 7.5 for the same model. So compare the chains carefully.
+
+## When to use it
+
+- **Thousands of parameters or more**, if a small error is acceptable.
+- **When each step should cost the same**, for example with many chains on a graphics card.
+- **For a fast first look**, before a longer run with an exact sampler.
+
+Do not use it if the tails or narrow regions matter, or if you need an exact result.
+
+## A little history
+
+In chemistry, people have simulated molecules at a fixed temperature for a long time. One way to do this is to keep the speed of the particles constant. This is called *isokinetic* dynamics, and the formula for the turning comes from there.
+
+In statistics, the idea appeared only recently. In 2023, Jakob Robnik, Bruno De Luca, Eva Silverstein and Uroš Seljak published it as a general sampler. The group comes from cosmology, where one wants to calculate the state of the early universe from maps of today's galaxies. Such models can have millions of parameters.
+
+The name is from physics. A *microcanonical* system has a fixed energy, while the energy in HMC is different for each path.
+
+## Further reading
+
+- J. Robnik, G. B. De Luca, E. Silverstein and U. Seljak (2023). *Microcanonical Hamiltonian Monte Carlo.* Journal of Machine Learning Research 24(311).
+- G. Ver Steeg and A. Galstyan (2021). *Hamiltonian Dynamics with Non-Newtonian Momentum for Rapid Sampling.* Advances in Neural Information Processing Systems 34.
+- M. E. Tuckerman and others (2001). *Non-Hamiltonian Molecular Dynamics: Generalizing Hamiltonian Phase Space Principles to Non-Hamiltonian Systems.* Journal of Chemical Physics 115.

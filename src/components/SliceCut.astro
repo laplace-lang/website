@@ -1,6 +1,6 @@
 ---
 // A slice through a density with two hills, for
-// lapkernel/write/examples/slice.mdx. Calculated, not drawn by hand.
+// lapis/write/examples/slice.mdx. Calculated, not drawn by hand.
 const n = (v: number, m: number, s: number) => Math.exp(-0.5 * ((v - m) / s) ** 2) / s;
 const f = (v: number) => 0.6 * n(v, -1.6, 0.8) + 0.4 * n(v, 1.7, 0.7);
 const height = 0.3;

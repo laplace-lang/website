@@ -1,0 +1,41 @@
+---
+title: "Advanced example kernels"
+description: "An overview of the advanced example kernels."
+sidebar:
+  label: Overview
+---
+
+These kernels use what you have learned in this group: a memory, curvature, and other chains. Each has its own page, with the idea, the code, the reason why it works, and measurements.
+
+| Kernel | The idea in one sentence | It uses |
+| --- | --- | --- |
+| [Persistent momentum](/lapis/advanced/examples/persistent/) | HMC with very short paths that does not forget its direction. | `state` |
+| [Constant speed](/lapis/advanced/examples/constant-speed/) | A ball that never gets faster or slower, only turns. | `state`, `@adapt(trajectory_length)` |
+| [Slice sampling in a group](/lapis/advanced/examples/group-slice/) | Slice sampling, in directions shown by the other members. | `uses population` |
+| [A second path](/lapis/advanced/examples/second-path/) | If a path of HMC fails, follow it again with smaller steps. | `leapfrog`, three times |
+| [Careful steps](/lapis/advanced/examples/careful-steps/) | A path that chooses its step size anew at each place (WALNUTS). | `leapfrog` in a loop |
+| [A few important directions](/lapis/advanced/examples/few-directions/) | Find the narrowest directions without the whole Hessian. | `hessian_vector` |
+| [MALA in a group](/lapis/advanced/examples/group-mala/) | The others know the shape of the posterior, so use it for the step. | `uses population` and the gradient |
+| [DREAM](/lapis/advanced/examples/dream/) | Jumps with only some of the parameters. | `uses population`, `shared_archive` |
+| [Diffusion](/lapis/advanced/examples/diffusion/) | Add noise, and remove it again in another way. | `uses population`, `shared_archive` |
+| [SGLD](/lapis/advanced/examples/sgld/) | Training a neural network, plus the right amount of noise. | `uses batches` |
+| [SGHMC](/lapis/advanced/examples/sghmc/) | The same, with a momentum. | `uses batches`, `state` |
+
+## Which one is useful for me?
+
+| Your problem | Look at |
+| --- | --- |
+| You want to understand modern gradient samplers | Persistent momentum |
+| Very many parameters, and an approximate answer is enough | Constant speed |
+| No gradient, few parameters, and nothing should be tuned | Slice sampling in a group |
+| A gradient, and strongly related parameters | MALA in a group |
+| Divergences, or a funnel | Careful steps |
+| HMC is rejected too often in some places | A second path |
+| A changing shape, with 20 to a few hundred parameters | A few important directions |
+| No gradient, and 5 to 30 parameters | DREAM |
+| Several separate peaks with complicated shapes | Diffusion |
+| A Bayesian neural network | SGLD, then SGHMC |
+
+As with the [simpler examples](/lapis/write/examples/), NUTS is the better choice for most models.
+
+SGLD and SGHMC are simple forms of two kernels that come with Laplace. The others are simplified versions of kernels in [laplace-nexus](https://github.com/mlatinov/laplace-nexus). We tested them on models with known answers, or compared them with NUTS. Three are **approximate** by design: Constant speed, SGLD and SGHMC.

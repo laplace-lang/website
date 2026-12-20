@@ -11,7 +11,7 @@ a few thousand observations, this is nothing. With millions, a single step can t
 A **target** can let the sampler read a random part of the data in each step instead: a
 **batch**, for example 1,000 observations. This page shows how to set it up, and when it is
 worth it. Why it works, and how large the error is, is explained in
-[Kernels for batches of data](/lapkernel/advanced/batches/).
+[Kernels for batches of data](/lapis/advanced/batches/).
 
 <Aside type="caution" title="Experimental">
 Batches need the [JAX backend](/backends/jax/) and a model written as a
@@ -32,7 +32,7 @@ two parts:
 
 Our example is a logistic regression with 100,000 observations and 10 predictors:
 
-```lapkernel title="clicks.lapkernel"
+```lapis title="clicks.lapis"
 functions {
   real prior(real alpha, vector beta) {
     return normal_lpdf(alpha | 0, 2) + normal_lpdf(beta | 0, 1);
@@ -64,8 +64,8 @@ sampler clicks {
       real alpha;
       vector[D] beta;
     }
-    log_prior = ./clicks.lapkernel::prior(alpha, beta);
-    log_likelihood = ./clicks.lapkernel::likelihood(X, y, alpha, beta);
+    log_prior = ./clicks.lapis::prior(alpha, beta);
+    log_likelihood = ./clicks.lapis::likelihood(X, y, alpha, beta);
   }
   kernel {
     rest : sgld();
@@ -140,7 +140,7 @@ laplace sample --sampler clicks.lapsampler --backend jax --data clicks.json \
 The result files record the batch size that was used:
 
 ```
-# laplace_target = prior + likelihood, batches of 1000 (./clicks.lapkernel, sha256: ...)
+# laplace_target = prior + likelihood, batches of 1000 (./clicks.lapis, sha256: ...)
 ```
 
 The `lp__` column is the log density estimated on that step's batch, not the exact one.
@@ -177,7 +177,7 @@ Batches can help if
 - one evaluation of the log density takes **seconds**, and you need a first answer soon,
 - your model is a **neural network**, where an approximate posterior is often the only one you
   can get. Even then, the built-in kernels mix slowly, and short runs give too little
-  uncertainty: see [the example](/lapkernel/advanced/examples/sgld/#the-built-in-sgld).
+  uncertainty: see [the example](/lapis/advanced/examples/sgld/#the-built-in-sgld).
 
 For everything else, write an ordinary target and use `mala`, or keep the model in Stan.
 
@@ -185,4 +185,4 @@ For everything else, write an ordinary target and use `mala`, or keep the model 
 
 `sgld` and `sghmc` are ordinary kernels, written in the kernel language. A kernel of your own
 reads batches when its first line says so: `kernel k : jax uses batches { ... }`.
-[Kernels for batches of data](/lapkernel/advanced/batches/) shows how.
+[Kernels for batches of data](/lapis/advanced/batches/) shows how.

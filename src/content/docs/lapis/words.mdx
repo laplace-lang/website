@@ -1,0 +1,172 @@
+---
+title: "All the words on one page"
+description: "Every special word of custom samplers, in one line each, with a link to its page."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Custom samplers look like Stan, but they have words that Stan does not have. Use this page to look
+one up. Each word links to the page that explains it properly.
+
+The words belong to two kinds of files:
+
+- A **`.lapsampler`** file is a plan. It says which sampler moves which parameters.
+- A **`.lapis`** file describes how a single sampler moves. We call this a kernel, and the
+  language it is written in **Lapis**.
+
+Most people only need the first kind.
+
+## Words in a `.lapsampler` file
+
+### The parts of the file
+
+| Word | What it is |
+| --- | --- |
+| [`sampler`](/lapis/combine/first/) | Starts the file and gives the sampler its name. |
+| [`library`](/lapis/share/packages/) | Imports kernels from a library, as in a model. |
+| [`kernel`](/lapis/combine/first/) | The plan itself: which kernel moves which parameters. |
+| [`warmup`](/lapis/combine/first/) | How many warmup steps to take (`iterations`). |
+| [`draws`](/lapis/combine/first/) | How many results to save (`iterations`), and if some should be skipped (`thin`). |
+| [`init`](/lapis/combine/init/) | Where the chains start. |
+| [`population`](/lapis/combine/population/) | Runs groups of chains that learn from each other. |
+| [`hessian`](/lapis/advanced/curvature/) | How second derivatives are calculated. |
+| [`target`](/backends/target/) | A model written in Laplace's own language, for the JAX backend. |
+
+### Choosing the parameters
+
+| Word | What it is |
+| --- | --- |
+| [`block(a, b)`](/lapis/combine/blocks/) | The parameters that a kernel moves together. |
+| [`rest`](/lapis/combine/blocks/) | All parameters that are not in a block. |
+| [`as`](/lapis/combine/blocks/) | Gives a block a name, which you then see in the results. |
+
+### Combining kernels
+
+| Word | What it is |
+| --- | --- |
+| [`seq(k1, k2)`](/lapis/combine/combining/) | Runs the kernels one after the other. |
+| [`repeat(n, k)`](/lapis/combine/combining/) | Runs the same kernel `n` times. |
+| [`mix(1: k1, 3: k2)`](/lapis/combine/combining/) | Picks one kernel at random each time. Here `k2` is picked three times as often. |
+| [`adapt(k)`](/lapis/combine/adapt/) | Lets warmup find good settings for a kernel. |
+| [`target_accept`](/lapis/combine/adapt/) | The share of steps that should be accepted, which `adapt` aims for. |
+
+### Starting points and populations
+
+| Word | What it is |
+| --- | --- |
+| [`optimize`](/lapis/combine/init/) | Starts each chain at a peak of the posterior. Its settings are `method`, `starts`, `iterations` and `on_failure`. |
+| [`metric = hessian`](/lapis/combine/init/) | Used together with `optimize`. It learns the scale of the parameters from the shape of the peak, and keeps it. With `hessian_adapt`, warmup improves it further. |
+| [`size`](/lapis/combine/population/) | How many chains are in a population. |
+| [`adapt = shared`](/lapis/combine/population/) | The chains of a population find their settings together. With `per_member`, each finds its own. |
+| [`init_jitter`](/lapis/combine/population/) | Spreads the starting points a little, so that no two are equal. |
+| [`shared_archive`](/lapis/combine/population/) | A collection of earlier points that the whole population can read. Its settings are `initial`, `thin` and `max`. |
+
+### For the JAX backend
+
+| Word | What it is |
+| --- | --- |
+| [`data`, `parameters`](/backends/target/) | The same as in Stan, but inside `target`. |
+| [`offset`, `multiplier`](/backends/target/) | Moves and scales a parameter inside the sampler, for a non-centred model. |
+| [`simplex`, `ordered`, ...](/backends/target/) | Parameters with a shape, as in Stan. |
+| [`log_density`](/backends/target/) | The function that calculates the model's log density. |
+| [`batch(n)`](/backends/batches/) | Data that is read in small random parts of `n` observations. |
+| [`log_prior`, `log_likelihood`](/backends/batches/) | The two halves of the log density, needed when you use `batch`. |
+
+## Words in a `.lapis` file
+
+### The parts of the file
+
+| Word | What it is |
+| --- | --- |
+| [`kernel`](/lapis/write/first/) | Starts a kernel and gives it its name. |
+| [`tuning`](/lapis/write/tuning/) | Settings that the user of the kernel can change. |
+| [`step`](/lapis/write/first/) | What the kernel does each time. This is the only part you always need. |
+| [`state`](/lapis/advanced/memory/) | Values that the kernel remembers from one step to the next. |
+| [`init`](/lapis/advanced/memory/) | Runs once, before the first step. |
+| [`functions`](/lapis/write/language/) | Your own functions, as in Stan. |
+| [`library`](/lapis/write/language/#functions-from-other-files) | Imports functions from a package, as in a model. |
+| [`pub`](/lapis/write/language/#functions-from-other-files) | Lets other packages use this function. |
+| [`uses population`](/lapis/advanced/population/) | This kernel reads the other chains of its population. |
+| [`uses batches`](/lapis/advanced/batches/) | This kernel reads a part of the data in each step. |
+| [`: jax`](/backends/jax/) | This kernel can also run on the JAX backend. `: jax(float32)` allows faster but less precise numbers. |
+
+### Where the chain is
+
+| Word | What it is |
+| --- | --- |
+| [`q`](/lapis/write/position/) | The current values of the parameters, as one vector. |
+| [`lp`](/lapis/write/position/) | The log density at `q`. Higher means more plausible. |
+| [`grad`](/lapis/write/position/) | The gradient at `q`. It points in the direction where `lp` rises fastest. |
+| [`dim`](/lapis/write/position/) | How many numbers are in `q`. |
+| [`metric`](/lapis/write/adapt/) | The scale of each parameter, learned during warmup. |
+
+### Looking at another point
+
+| Word | What it is |
+| --- | --- |
+| [`log_density(x)`](/lapis/write/position/) | The log density at `x`. |
+| [`log_density_grad(x)`](/lapis/write/position/) | The log density and the gradient at `x`. |
+| [`leapfrog(q, p, eps, steps, m)`](/lapis/write/leapfrog/) | Moves along the surface of the posterior, as NUTS and HMC do. |
+| [`log_density_hessian(x)`](/lapis/advanced/curvature/) | The log density, the gradient and the second derivatives at `x`. |
+| [`hessian_vector(x, v)`](/lapis/advanced/curvature/) | The second derivatives multiplied by `v`, which is cheaper. |
+
+### Ending a step
+
+| Word | What it is |
+| --- | --- |
+| [`propose(x, c)`](/lapis/write/ending/) | Suggests `x` as the next point. It is accepted or rejected at random, so that the result is correct. |
+| [`move(x)`](/lapis/write/ending/) | Goes to `x` without asking. |
+| [`stat("name", v)`](/lapis/write/adapt/) | Reports a number about this step, which warmup can aim for. |
+
+### Learning during warmup
+
+| Word | What it is |
+| --- | --- |
+| [`@adapt(step_size)`](/lapis/write/adapt/) | Warmup finds a good value for this step size. |
+| [`@adapt(metric)`](/lapis/write/adapt/) | Warmup learns the scale of each parameter. |
+| [`@adapt(trajectory_length)`](/lapis/write/adapt/) | Warmup finds how far to travel in one go. |
+| [`@warmup`](/lapis/advanced/memory/) | This value may only change during warmup. |
+| [`is_warmup`](/lapis/advanced/memory/) | 1 during warmup, and 0 afterwards. |
+| [`iteration`](/lapis/advanced/memory/) | How many steps this kernel has taken. |
+
+### Arrays
+
+| Word | What it is |
+| --- | --- |
+| [`array[N] T`](/lapis/write/language/#arrays) | An array with exactly `N` elements. |
+| [`array[] T`](/lapis/advanced/memory/) | An array that starts empty and can grow. With `array[<= N] T` it can hold at most `N` elements. |
+| [`append(a, x)`](/lapis/advanced/memory/) | Adds `x` at the end. |
+| [`size(a)`](/lapis/advanced/memory/) | How many elements there are. |
+
+### Only in a kernel that `uses population`
+
+| Word | What it is |
+| --- | --- |
+| [`others`](/lapis/advanced/population/) | The positions of the other chains, one per column. |
+| [`others_lp`](/lapis/advanced/population/) | Their log densities. |
+| [`n_others`](/lapis/advanced/population/) | How many there are. |
+| [`shared_archive`](/lapis/advanced/population/) | The earlier points that the population has collected. |
+| [`n_shared_archive`](/lapis/advanced/population/) | How many there are. |
+
+### Only in a kernel that `uses batches`
+
+| Word | What it is |
+| --- | --- |
+| [`log_density_grad_batch(x)`](/lapis/advanced/batches/) | The log density and the gradient at `x`, estimated from a part of the data. |
+| [`data_size`](/lapis/advanced/batches/) | How many observations there are in total. |
+| [`batch_size`](/lapis/advanced/batches/) | How many are read in each step. |
+
+<Aside type="note">
+Three words have two meanings. Which one is meant depends on where they stand:
+
+- **`adapt`**: `adapt(k)` in a `.lapsampler` file switches tuning on, and `@adapt` in a
+  `.lapis` file marks what can be tuned. Inside `population`, `adapt` says if the chains
+  tune together.
+- **`init`**: in a `.lapsampler` file it chooses where the chains start. In a `.lapis`
+  file it prepares the kernel's memory.
+- **`kernel`**: in a `.lapsampler` file it holds the plan. In a `.lapis` file it starts
+  the kernel itself.
+</Aside>
+
+Kernels can also use most of Stan's mathematical functions, such as `exp`, `sum` and
+`normal_lpdf`. They are listed in the [Lapis reference](/reference/lapis/).

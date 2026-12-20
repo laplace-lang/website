@@ -1,0 +1,32 @@
+---
+title: "Four more kernels"
+description: "An overview of the example kernels, and what you can learn from each."
+sidebar:
+  label: Overview
+---
+
+The best way to learn a language is to read what others have written. The next pages show four complete kernels from the scientific literature. Each has its own page, with the idea, the code piece by piece, the reason why it is correct, and a comparison.
+
+| Kernel | The idea in one sentence | What you learn |
+| --- | --- | --- |
+| [Barker's proposal](/lapis/write/examples/barker/) | The gradient only chooses the direction, never the length. | A loop over the parameters, and a correction that is not normal |
+| [Slice sampling](/lapis/write/examples/slice/) | Cut the hill at a random height, and draw from the cut. | `while` loops, and a step that ends with `move` |
+| [Multiple-try](/lapis/write/examples/multiple-try/) | Make several suggestions, and take the best ones more often. | Many points in a matrix |
+| [A second chance](/lapis/write/examples/second-chance/) | If a bold step is rejected, try a careful one. | Your own accept-or-reject decision |
+
+## Which one is useful for me?
+
+| Your problem | Look at |
+| --- | --- |
+| `mala` gets stuck, or is very sensitive to the step size | Barker's proposal |
+| You do not want to tune anything, and have few parameters | Slice sampling |
+| Large jumps are almost always rejected | Multiple-try |
+| You do not know if you need large or small steps | A second chance |
+
+Remember that NUTS is better than all of them for most models. These kernels are for learning, for special problems, and as parts of a [combination](/lapis/combine/blocks/).
+
+## Where they come from
+
+All four are simplified versions of kernels in [laplace-nexus](https://github.com/mlatinov/laplace-nexus), a collection of 14 kernels written in Lapis. We have renamed some variables and left out details, so that the main idea is easier to see.
+
+Before we put them here, we tested each one on models with known answers, as described in [Testing a kernel](/lapis/share/testing/). You can copy them and use them.

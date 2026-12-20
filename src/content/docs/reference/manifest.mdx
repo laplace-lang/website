@@ -75,7 +75,7 @@ are missing. The [official registry](/libraries/publishing/) requires a license.
 
 `laplace init` writes a first `laplace.toml` for a folder of `.laplacelib` and `.stan` files, and
 fills in what it can find out without guessing (the license only when the `LICENSE` file is
-recognised for certain). `laplace new kernel` and `laplace new model` do the same for the other two
+recognised for certain). `laplace new library` starts an empty one. `laplace new kernel` and `laplace new model` do the same for the other two
 kinds.
 
 A package folder can be a project at the same time. When you run `laplace add` inside a library,
@@ -99,12 +99,15 @@ named `tools`, `laplace add helpers --path ../helpers` stops and says so.
 | `kind` | What the package holds | Needs |
 | --- | --- | --- |
 | `"functions"` | `.laplacelib` and `.stan` files at the top of the folder. Used from a model's `library { }` block. | nothing |
-| `"kernels"` | `kernels/*.lapkernel`, one kernel per file. Used from a `.lapsampler`'s `library { }` block, as `package::file_name`. | `laplace = ">=0.3"` |
-| `"models"` | `models/*.lapkernel`, with functions only. A [`target { }`](/backends/target/) names one of them as `package::function`. | `laplace = ">=0.5"` |
+| `"kernels"` | `kernels/*.lapis`, one kernel per file. Used from a `.lapsampler`'s `library { }` block, as `package::file_name`. | `laplace = ">=0.7"` |
+| `"models"` | `models/*.lapis`, with functions only. A [`target { }`](/backends/target/) names one of its `pub` functions as `package::function`. | `laplace = ">=0.7"` |
 
-Kernel and model packages have no `exports`, no `[dependencies]`, and no `.stan` or `.laplacelib`
-files. The `laplace` requirement keeps older compilers out: they do not know the kind and would
-install the package as an empty library.
+Kernel and model packages have no `exports` and no `.stan` or `.laplacelib` files. Their
+`[dependencies]` can be other kernel and model packages, whose `pub` functions they
+[import](/lapis/write/language/#functions-from-other-files), but not function libraries: those are Stan.
+
+The `laplace` requirement keeps older compilers out. They do not read `.lapis` files, and would find
+the package empty. `laplace release` raises it for you.
 
 ### Which files are read
 
@@ -113,7 +116,7 @@ package folder**, in the order of their file names, and treats them as one libra
 source files it does not read: `.laplacelib` files in subfolders and `.stanfunctions` files.
 
 Some folders have a fixed meaning: `tests/` holds the `.laplacetest` files that
-[`laplace test`](/libraries/testing/) runs, `kernels/` and `models/` hold `.lapkernel` files, and
+[`laplace test`](/libraries/testing/) runs, `kernels/` and `models/` hold `.lapis` files, and
 `build/` is where `laplace build` and `laplace test` write their output.
 
 ### exports

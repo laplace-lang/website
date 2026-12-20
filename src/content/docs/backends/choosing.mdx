@@ -11,7 +11,7 @@ reason.
 1. **Stan with NUTS** ([Stan / NUTS](/backends/stan/)). Write a `.laplace` file, run
    `laplace build`, and sample with CmdStan, `cmdstanr` or CmdStanPy. This fits almost every
    model.
-2. **Another sampler, on the processor** ([Running a sampler](/lapkernel/use/run/)). Same model,
+2. **Another sampler, on the processor** ([Running a sampler](/lapis/use/run/)). Same model,
    same `.stan` file, but `laplace sample --sampler ...`. For posteriors where NUTS struggles,
    for example with several peaks.
 3. **JAX** ([The JAX backend](/backends/jax/)). The model written a second time as a
@@ -40,7 +40,7 @@ is meant to replace it.
 
 **Does NUTS report divergences, or do chains disagree?** First try to reparameterise the
 model: this is usually the real fix. If the shape of the posterior is the problem, try another
-sampler on the processor. [Why other samplers](/lapkernel/why/) explains which one fits which
+sampler on the processor. [Why other samplers](/lapis/why/) explains which one fits which
 shape. The model stays as it is.
 
 **Does one evaluation of the log density take long?** That means a lot of data, or large

@@ -153,7 +153,7 @@ explains how to read both.
 ## With a different sampler
 
 The same model can also be sampled by `laplace sample`, with NUTS or with
-[another sampler](/lapkernel/why/). It runs on your processor and takes the gradients from
+[another sampler](/lapis/why/). It runs on your processor and takes the gradients from
 Stan, so a Stan model works with every sampler, without changes:
 
 ```sh
@@ -163,5 +163,5 @@ laplace sample beans.laplace --data plant.json --sampler mala
 <Aside type="note">
 This is a different program from CmdStan, with its own NUTS. For a plain NUTS run, CmdStan
 is the better tested choice. Use `laplace sample` when you want another sampler.
-[Running a sampler](/lapkernel/use/run/) explains it.
+[Running a sampler](/lapis/use/run/) explains it.
 </Aside>

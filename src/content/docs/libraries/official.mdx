@@ -3,6 +3,22 @@ title: "Official libraries"
 description: "Libraries maintained by the Laplace project."
 ---
 
-import Draft from '../../../components/Draft.astro';
+Official libraries are written and maintained by the Laplace project. They are in the
+[registry](/libraries/publishing/) like any other library, so you add them by name:
 
-<Draft planned={["One short page per official library, generated from the registry and laplace doc"]} />
+```sh
+laplace add gaussian_process
+```
+
+Every official library:
+
+- has tests that call **every public function**, and they pass on every published version;
+- documents every public function, so `laplace doc` can show it;
+- has an open license (MIT).
+
+Each one has a short page here: what it is for, what is inside, and one complete example that
+has been run.
+
+| Library | What it is for |
+| --- | --- |
+| [`gaussian_process`](/libraries/official/gaussian-process/) | Gaussian process kernels, models and predictions |

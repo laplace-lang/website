@@ -1,6 +1,6 @@
 ---
 // The projects on /gallery/: every docs page with `gallery` frontmatter,
-// newest first. Shows an invitation while there are none.
+// newest first. Shows nothing while there are none.
 import { getCollection } from 'astro:content';
 
 const projects = (await getCollection('docs', ({ data }) => data.gallery && !data.draft)).sort(
@@ -11,12 +11,7 @@ const projects = (await getCollection('docs', ({ data }) => data.gallery && !dat
 
 <div class="not-content">
 	{
-		projects.length === 0 ? (
-			<div class="lp-draft">
-				<strong>The first project is on its way.</strong>
-				<p>We are building it ourselves. The next one could be yours.</p>
-			</div>
-		) : (
+		projects.length === 0 ? null : (
 			<ul class="projects">
 				{projects.map(({ id, data }) => (
 					<li class="card">

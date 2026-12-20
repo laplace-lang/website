@@ -1,0 +1,176 @@
+---
+title: "Careful steps: the idea of WALNUTS"
+description: "A path that chooses its step size anew at each place."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+NUTS finds out by itself how *long* a path should be. But the *size* of the steps is the same everywhere. If the posterior is wide in one place and narrow in another, no single size is right.
+
+**WALNUTS** solves this. It is a new version of NUTS, from 2026, that chooses the step size again and again **during the path**: large steps in the wide parts, small steps in the narrow ones.
+
+The complete kernel has almost 300 lines. So this page shows the central idea in a kernel that is much shorter. At the end, you learn what is missing.
+
+## The idea
+
+We divide the path into sections, all with the same length `h`. For each section:
+
+1. Try it with **one** leapfrog step. How much did the energy change? It should stay the same, so a change means an error.
+2. If the error is too large, try it again with **2** steps of half the size. Then with 4, with 8, and so on.
+3. Take the first number that is good enough.
+
+So the path is careful only where it has to be.
+
+### The catch
+
+There is a problem with this simple plan. In HMC, the path must be **reversible**: from the end, with the momentum turned around, the same rule must lead back to the start.
+
+Imagine that we need 4 steps for a section on the way there. On the way back, we look at the same section from the other side. Perhaps 2 steps are already good enough from there. Then we would come back on a *different* path, and would not arrive at the start. The proof would not work any more.
+
+The solution is simple: **check it**. After each section, we ask what we would have chosen on the way back. If it is not the same, we stop, and reject the whole path.
+
+## The code
+
+```lapis title="careful_hmc.lapis"
+kernel careful_hmc {
+  functions {
+    real energy(real lp_x, vector p, vector m) {
+      return -lp_x + 0.5 * sum(m .* square(p));
+    }
+
+    // how often must a step of length h be halved, to keep the error below delta?
+    int halvings(vector x, vector p, real lp_x, real h, real delta, vector m) {
+      int d = rows(x);
+      for (k in 0:10) {
+        int n = to_int(2^k);
+        (vector[d] x1, vector[d] p1, real lp1, vector[d] g1) = leapfrog(x, p, h / n, n, m);
+        if (abs(energy(lp1, p1, m) - energy(lp_x, p, m)) <= delta) {
+          return k;
+        }
+      }
+      return 11;
+    }
+  }
+  tuning {
+    real<lower=0> h = 0.5 @adapt(step_size, target_accept = 0.8);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    int<lower=1> steps = 10;
+    real<lower=0> delta = 0.3;
+  }
+  step {
+    int count = discrete_range_rng(1, 2 * steps - 1);
+    vector[dim] p0 = std_normal_rng(dim) ./ sqrt(m);
+    vector[dim] x = q;
+    vector[dim] p = p0;
+    real lp_x = lp;
+    int ok = 1;
+
+    for (i in 1:count) {
+      // 1. how carefully do we have to go from here?
+      int k = halvings(x, p, lp_x, h, delta, m);
+      if (k > 10) {
+        ok = 0;
+        break;
+      }
+
+      // 2. go
+      int n = to_int(2^k);
+      (vector[dim] x1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(x, p, h / n, n, m);
+
+      // 3. would we have made the same choice on the way back?
+      if (halvings(x1, -p1, lp1, h, delta, m) != k) {
+        ok = 0;
+        break;
+      }
+      x = x1;
+      p = p1;
+      lp_x = lp1;
+    }
+
+    if (ok == 1) {
+      propose(x, 0.5 * sum(m .* square(p0)) - 0.5 * sum(m .* square(p)));
+    } else {
+      propose(q, negative_infinity());
+    }
+  }
+}
+```
+
+### Piece by piece
+
+**The function `halvings`.** It tries a section of length `h` with 1, 2, 4, 8, … steps, and returns how often it had to halve: `k` means $2^k$ steps. `to_int(2^k)` makes a whole number of it. If even 1,024 steps are not enough, it returns 11. This means: "It cannot be done."
+
+**`delta`** is the largest error that is allowed for a section.
+
+**1. and 2.** Find the right `k` at this place, and go.
+
+**3. The check.** We stand at the end of the section, turn the momentum around (`-p1`), and ask again. If the answer is different, `ok` becomes 0, and `break` leaves the loop.
+
+**The end.** If all sections were fine, we end as in [normal HMC](/lapis/write/leapfrog/#a-complete-kernel). If not, `propose(q, negative_infinity())` rejects on purpose.
+
+## Why this gives the right answer
+
+Let $F$ be the whole movement: all sections, and then the momentum turned around. We show that $F$ has the two properties that HMC needs.
+
+**Doing it twice leads back to the start.** Start at the end, with the momentum turned around. The first section of the way back is the last one of the way there. The check has made sure that we choose the same $k$ for it. And with the same $k$, a leapfrog path can be reversed exactly. So we arrive at the beginning of this section, and the same argument works for the one before it. If the check fails
+anywhere, we stay where we are, which is of course reversible too.
+
+**It keeps volumes.** $k$ only has a few possible values. Where it is constant, the section is an ordinary leapfrog path, which keeps volumes.
+
+So the rule $\min(1, e^{H - H'})$ is correct, as for HMC. $\square$
+
+## How good is it?
+
+We used the [funnel](/lapis/advanced/curvature/#why-this-can-help) with 80,000 draws. The correct share of draws in the narrow part, with `y` below −2, is 2.28%:
+
+| | Draws with `y` below −2 | ESS of `y` | per 1,000 gradients |
+| --- | --- | --- | --- |
+| NUTS | 0.8% | 1,791 | 3.4 |
+| `hmc` | 1.1% | 2,855 | 3.6 |
+| `careful_hmc` | **2.5%** | 3,574 | 2.9 |
+| WALNUTS | **2.3%** | 5,142 | 2.0 |
+
+NUTS and `hmc` miss more than half of the narrow part. The two careful kernels reach it.
+
+Their cost for each effective draw is a little higher, because they calculate many sections several times: to find `k`, and again for the check. But a result that is cheap and wrong does not help.
+
+For a simple model with 10 independent parameters, this effort is wasted. There, NUTS gives 260 effective draws for 1,000 gradients, WALNUTS 73 and `careful_hmc` 41.
+
+## What the real WALNUTS does better
+
+| | `careful_hmc` | WALNUTS |
+| --- | --- | --- |
+| **Length of the path** | Random, around `steps` sections | Until it turns back, as in NUTS |
+| **If the way back would be different** | The whole path is rejected | The points get a smaller or larger **weight** |
+| **Choice of $k$** | Always the smallest that works | Usually the smallest, sometimes one more |
+| **Which point is next** | Always the last one | A random one from the whole path |
+
+The second and third lines belong together. WALNUTS takes the smallest number $k$ with probability 2/3, and $k + 1$ with probability 1/3. So if the answer on the way back is different by one, the way back is still *possible*, only less likely. This is handled with a weight, and so fewer paths are wasted.
+
+The complete kernel is [`walnuts.lapis`](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/walnuts.lapkernel) in laplace-nexus. With this page, you can read it. Its functions `micro` and `macro_step` do what `halvings` and our loop do here.
+
+## When to use it
+
+- **If Stan reports divergences**, and you cannot write your model in another way.
+- **Hierarchical models with few data in each group**, where funnels are common.
+- **Models in which the scale itself changes**, such as volatility in finance.
+
+If NUTS works without warnings, it is faster.
+
+<Aside type="tip">
+Try the non-centered form of your model first. It often removes the funnel completely, and then you do not need a special sampler.
+</Aside>
+
+## A little history
+
+The funnel is an old enemy. Radford Neal described it in 2003, in his article about slice sampling, as an example of a distribution that is difficult for almost every sampler. Since then, *Neal's funnel* is a standard test.
+
+NUTS, from 2014, made HMC easy to use, but the step size stayed fixed during a path. Many people tried to change this. The difficulty was always the one that we saw above: an adaptive path is not automatically reversible.
+
+Nawaf Bou-Rabee, Bob Carpenter, Tore Selland Kleppe and Sifan Liu found a way that fits well into NUTS. They published it in 2026. The name means *Within-orbit Adaptive Leapfrog No-U-Turn Sampler*. And yes, walnuts are nuts, too.
+
+## Further reading
+
+- N. Bou-Rabee, B. Carpenter, T. S. Kleppe and S. Liu (2026). *The Within-Orbit Adaptive Leapfrog No-U-Turn Sampler.* Journal of Machine Learning Research 27(113).
+- M. D. Hoffman and A. Gelman (2014). *The No-U-Turn Sampler.* Journal of Machine Learning Research 15.
+- R. M. Neal (2003). *Slice Sampling.* The Annals of Statistics 31(3). With the funnel, in section 8.

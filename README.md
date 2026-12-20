@@ -13,10 +13,10 @@ npm run build     # static site in dist/
 
 - `src/content/docs/` — one `.md`/`.mdx` file per page; the sidebar order is in `astro.config.mjs`.
 - `src/grammars/` — TextMate grammars for `.laplace`, `.laplacelib`, `.laplacetest`,
-  `.lapkernel` and `.lapsampler`, copied from
+  `.lapis` and `.lapsampler`, copied from
   [laplace_tools](https://github.com/laplace-lang/laplace_tools) (`vscode-laplace/syntaxes`).
   Refresh with `npm run sync-grammars` (expects `laplace_tools` checked out next to this repo).
-  Code fences use the language names `laplace`, `laplacelib`, `laplacetest`, `lapkernel`,
+  Code fences use the language names `laplace`, `laplacelib`, `laplacetest`, `lapis`,
   `lapsampler`, and `stan` (highlighted with the laplace grammar).
 - `src/assets/` — the logo (vector redraw of the org avatar) and the calligraphic L
   file icon from the editor extension.

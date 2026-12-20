@@ -94,7 +94,7 @@ same results on both backends. For a Stan model, leave out `--backend jax`.
 
 - The built-in `rwm` and `mala`.
 - `sgld` and `sghmc`, which [read the data in batches](/backends/batches/). They run only here.
-- Your own `.lapkernel` files, if they are marked `: jax` (next section).
+- Your own `.lapis` files, if they are marked `: jax` (next section).
 - A `.lapsampler` file with a single kernel line, `rest : ...`.
 
 NUTS does not run on JAX yet. Neither do blocks of parameters with different kernels,
@@ -105,10 +105,10 @@ NUTS does not run on JAX yet. Neither do blocks of parameters with different ker
 A kernel has to say that it is meant for JAX. Otherwise:
 
 ```
-error: walk.lapkernel: kernel `walk` is not marked for the JAX backend. help: write `kernel walk : jax {`; `laplace sampler check` then says whether it can run there
+error: walk.lapis: kernel `walk` is not marked for the JAX backend. help: write `kernel walk : jax {`; `laplace sampler check` then says whether it can run there
 ```
 
-```lapkernel title="walk.lapkernel" {1}
+```lapis title="walk.lapis" {1}
 kernel walk : jax {
   tuning {
     real<lower=0> eps = 0.5 @adapt(step_size, target_accept = 0.234);
@@ -126,10 +126,10 @@ exactly as before. The rules come from what JAX can compile:
   array. A growable array needs an upper limit:
 
   ```
-  remember.lapkernel:3:5: `past` is a growable array without a capacity, and kernel `remember` is marked `: jax`, where every array needs one. help: declare the most elements it may hold, as `array[<= N] ...` (at every nesting level); `N` may name a tuning value
+  remember.lapis:3:5: `past` is a growable array without a capacity, and kernel `remember` is marked `: jax`, where every array needs one. help: declare the most elements it may hold, as `array[<= N] ...` (at every nesting level); `N` may name a tuning value
   ```
 
-  [Kernels with memory](/lapkernel/advanced/memory/) shows how.
+  [Kernels with memory](/lapis/advanced/memory/) shows how.
 
 - **Random numbers only from the built-in functions**, such as `std_normal_rng`. Each of them
   draws its numbers in a fixed order, so both backends can be compared.
@@ -138,7 +138,7 @@ exactly as before. The rules come from what JAX can compile:
   With `--backend jax`, `print` is left out. `laplace sampler check` warns you about it, and
   on the processor, the same kernel still prints.
 
-The rules also apply to every function the kernel calls. `laplace sampler check walk.lapkernel`
+The rules also apply to every function the kernel calls. `laplace sampler check walk.lapis`
 tells you if something breaks them, with the line.
 
 ## Many chains
@@ -203,7 +203,7 @@ cheap, but effective draws are not.
 ## The result files
 
 They are the same as on the processor, with the same columns, so everything on
-[Reading the results](/lapkernel/use/output/) applies. One extra line in the header says where
+[Reading the results](/lapis/use/output/) applies. One extra line in the header says where
 the chains ran:
 
 ```

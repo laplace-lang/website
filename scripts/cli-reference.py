@@ -19,7 +19,7 @@ OUT = Path(__file__).resolve().parent.parent / "src/content/docs/reference/cli.m
 GROUPS = [
     ("Building a model",
      "Run in the project folder, next to `laplace.toml`.",
-     ["build"]),
+     ["build", "posterior"]),
     ("Dependencies",
      "These change `laplace.toml` and `laplace.lock`, or install what the lock pins.",
      ["add", "update", "remove", "install"]),
@@ -27,7 +27,7 @@ GROUPS = [
      ["search", "info", "doc"]),
     ("Writing a package",
      "Run in the package's own folder.",
-     ["init", "new kernel", "new model", "test", "release", "publish", "yank"]),
+     ["init", "new library", "new kernel", "new model", "test", "release", "publish", "yank"]),
     ("Sampling",
      "These need the separate `laplace-sample` program. "
      "[Installation](/start/installation/#custom-samplers) explains how to install it.",

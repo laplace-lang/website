@@ -1,0 +1,324 @@
+---
+title: "The language: Lapis"
+description: "Types, slices, loops, functions and random numbers in a kernel."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Kernels are written in **Lapis**, a small language made for them. It looks like Stan, and most of it works as you expect. This page shows what you can use, and where the differences are. You do not have to read it from start to end. Come back when you need something.
+
+<Aside type="note">
+Before Laplace 0.7, these files ended in `.lapkernel`. The language is the same. Files with the old ending still run, with a warning that asks you to rename them to `.lapis`. Laplace 1.0 will only read `.lapis`.
+</Aside>
+
+## Differences from Stan, in short
+
+| In Stan | In a kernel |
+| --- | --- |
+| `target +=` and `~` | Not available. A kernel does not define a model. |
+| `print( ... )` | The same: it writes to the terminal, for finding mistakes |
+| `row_vector` | Not available. A row of a matrix is `row(M, i)`, a `vector`. |
+| `x'` for a `vector` | Not available, because the result would be a `row_vector`. Use `dot_product(x, y)` for `x' * y`. For a `matrix`, `A'` works. |
+| `array[n] real x` | The same. There is also an [array that grows](/lapis/advanced/memory/). |
+| Random numbers only in some blocks | Allowed everywhere in `step` |
+| An unset number is `NaN` | Set every variable before you use it |
+| `my__name` is allowed | Two underscores in a row are not. Laplace uses them in the names it generates. |
+
+## Types
+
+```lapis
+int n = 3;
+real a = 0.5;
+vector[dim] v = rep_vector(0, dim);
+matrix[dim, 5] M = rep_matrix(0, dim, 5);
+```
+
+Elements are counted from 1: `v[1]` is the first element of `v`, and `M[2, 3]` is in row 2 and column 3.
+
+Variables can be changed later with `=`, and also with `+=`, `-=`, `*=` and `/=`.
+
+**Be careful when you divide two whole numbers.** As in Stan, the result is cut off: `1 / 2` is 0. Write `1.0 / 2` to get 0.5. If you want it cut off, write `1 %/% 2`, so that everybody can see that you mean it.
+
+### A part of a vector or matrix
+
+A range of positions, `from:to`, gives you a part. Both ends are included:
+
+```lapis
+vector[10] v = std_normal_rng(10);
+vector[3] a = v[2:4];      // elements 2, 3 and 4
+vector[4] b = v[7:];       // from 7 to the end
+vector[2] c = v[:2];       // from the start to 2
+```
+
+You can also change a part. The right side must have the same size:
+
+```lapis
+v[1:2] = c;
+v[2:4] += a;
+```
+
+In a matrix, write a range for the rows and one for the columns. `:` alone means "all":
+
+```lapis
+matrix[4, 3] M = rep_matrix(0, 4, 3);
+vector[4] second = M[:, 2];         // column 2
+matrix[2, 3] top = M[1:2, :];       // rows 1 and 2
+M[:, 3] = second + 1;
+```
+
+A single row is the one exception: `M[1, :]` is an error, because it would be a `row_vector`. Write `row(M, 1)`.
+
+<Aside type="note">
+In a kernel for the [JAX backend](/backends/jax/), the ends of a slice cannot change during the run. If the start changes but the length does not, use `segment(v, i, n)`: `n` elements, starting at `i`.
+</Aside>
+
+### Several vectors: the columns of a matrix
+
+Sometimes you need a list of points. Use a matrix where each column is one point:
+
+```lapis
+matrix[dim, 5] points;
+for (k in 1:5) {
+  points[:, k] = q + std_normal_rng(dim);
+}
+vector[dim] second = points[:, 2];
+```
+
+You will also see this written with functions, as in many of our examples:
+
+- `col(M, k)` gives you column `k`, the same as `M[:, k]`.
+- `set_col(M, k, v)` gives you a **new** matrix, in which column `k` is replaced by `v`. The old one does not change. So you have to write `M = set_col(M, k, v);`.
+
+`row` and `set_row` do the same for rows.
+
+### Arrays
+
+An array holds a fixed number of things of the same type, for example three matrices:
+
+```lapis
+array[3] matrix[2, 2] parts;
+for (k in 1:3) {
+  parts[k] = k * identity_matrix(2);
+}
+```
+
+`size(parts)` is 3. In the type of a function's argument, leave out all the numbers: `array[] matrix parts`.
+
+## Operators
+
+`+`, `-`, `*`, `/` and `^` work as in Stan. With vectors and matrices, the rest are:
+
+| Write | To get |
+| --- | --- |
+| `v .* w`, `v ./ w`, `v .^ w` | Multiply, divide, or take powers element by element |
+| `A * v`, `A * B` | The matrix product |
+| `A'` | The transpose of a matrix |
+| `A \ v` | The solution $x$ of $A x = v$, without calculating the inverse |
+| `B / A` | The same from the right: the solution $X$ of $X A = B$ |
+
+## Decisions and loops
+
+```lapis
+if (a > 0.5) {
+  n = 1;
+} else if (a > 0.2) {
+  n = 2;
+} else {
+  n = 3;
+}
+```
+
+Compare with `==`, `!=`, `<`, `<=`, `>`, `>=`. Combine conditions with `&&` (and), `||` (or) and `!` (not).
+
+If you only choose between two values, there is a shorter form:
+
+```lapis
+real scale = a > 0.5 ? 10 : 1;
+```
+
+> "If `a` is greater than 0.5, take 10, otherwise 1."
+
+There are two kinds of loops. Use **`for`** if you know how often:
+
+```lapis
+for (i in 1:dim) {
+  v[i] = q[i]^2;
+}
+```
+
+Use **`while`** if you do not. It continues as long as the condition is true:
+
+```lapis
+real width = 1;
+while (log_density(q + width) > lp - 5) {
+  width *= 2;
+}
+```
+
+> "As long as the density at `q + width` is still high, double the width."
+
+Two words help inside of loops. **`break`** leaves the loop immediately, and **`continue`** starts its next round:
+
+```lapis
+while (1) {
+  a = uniform_rng(0, 1);
+  if (a > 0.9) {
+    break;
+  }
+}
+```
+
+`while (1)` means "forever", because 1 counts as true. So this loop runs until `break`. This is the usual form for "try until it works".
+
+<Aside type="caution">
+Make sure that such a loop ends. If it does not, the chain hangs, and Laplace cannot tell you why.
+</Aside>
+
+## Two results at once
+
+Some functions calculate several things together. You write all the variables in brackets on the left:
+
+```lapis
+(real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+```
+
+This declares both variables. If they already exist, leave out the types:
+
+```lapis
+(lp_new, grad_new) = log_density_grad(q_new);
+```
+
+## Random numbers
+
+All names end in `_rng`. The most useful ones:
+
+| Function | Gives |
+| --- | --- |
+| `std_normal_rng(n)` | A vector with `n` standard normal numbers |
+| `std_normal_rng()` | **One** standard normal number |
+| `normal_rng(mu, sigma)` | A normal number. If `mu` or `sigma` is a vector, you get a vector. |
+| `uniform_rng(a, b)` | A number between `a` and `b` |
+| `exponential_rng(rate)` | A positive number, with mean `1 / rate` |
+| `discrete_range_rng(a, b)` | A whole number from `a` to `b`, all equally likely |
+| `bernoulli_rng(p)` | 1 with probability `p`, otherwise 0 |
+| `categorical_logit_rng(w)` | A whole number $k$, chosen with a probability proportional to $e^{w_k}$ |
+
+They all use the seed of the run. So with the same seed, your kernel always gives the same draws.
+
+To do something with probability 0.1, write:
+
+```lapis
+if (uniform_rng(0, 1) < 0.1) {
+  // happens in one of ten cases
+}
+```
+
+## Densities
+
+Densities have the same names as in Stan, and end in `_lpdf`:
+
+```lapis
+real a = normal_lpdf(q_new | mu, sigma);
+```
+
+Vectors give the sum over all elements. You mostly need them for the [correction](/lapis/write/ending/).
+
+## Mathematics
+
+You can use most of the functions that you know from Stan: `exp`, `log`, `sqrt`, `square`, `abs`, `sum`, `mean`, `max`, `min`, `dot_product`, `cholesky_decompose`, and many more.
+
+For probabilities, work with logarithms, and use the functions that are made for this. They stay exact where the simple form fails:
+
+| Instead of | Write |
+| --- | --- |
+| `log(exp(a) + exp(b))` | `log_sum_exp(a, b)` |
+| `log(sum(exp(v)))` | `log_sum_exp(v)` |
+| `log(1 + exp(a))` | `log1p_exp(a)` |
+| `log(1 - exp(a))` | `log1m_exp(a)` |
+| `sum(square(v))` | `dot_self(v)` |
+
+The complete list is in the [function reference](https://github.com/laplace-lang/laplace/blob/main/docs/sampler/kernel-functions.md).
+
+## Your own functions
+
+If a formula appears more than once, give it a name. Functions are written in a section `functions` inside the kernel, as in Stan:
+
+```lapis {2-6,9-10}
+kernel walk {
+  functions {
+    real there(vector to, vector from, real size) {
+      return normal_lpdf(to | 0.5 * from, size);
+    }
+  }
+  step {
+    vector[dim] q_new = 0.5 * q + 2 * std_normal_rng(dim);
+    real c = there(q, q_new, 2) - there(q_new, q, 2);
+    propose(q_new, c);
+  }
+}
+```
+
+In front of the name is the type of the result, and in the brackets are the types of the arguments. As in Stan, you write `vector` without a size there.
+
+Functions may use `q`, `lp`, `log_density` and random numbers, too. But they cannot end the step: `propose` and `move` belong in `step`.
+
+If a function should give back two things, its type is a `tuple`:
+
+```lapis
+tuple(real, real) smaller_first(real a, real b) {
+  if (a < b) {
+    return (a, b);
+  }
+  return (b, a);
+}
+```
+
+```lapis
+(real low, real high) = smaller_first(3, 1);
+```
+
+### Functions from other files
+
+If several kernels need the same function, write it once, in a `functions { }` block **outside** of the kernel. All kernels in the same folder can then use it.
+
+If it is in a package, import the package at the top of the file, and write its name in front, as in a `.laplace` file:
+
+```lapis
+library {
+  import feats
+}
+
+kernel walk {
+  step {
+    propose(feats::jump(q), 0);
+  }
+}
+```
+
+Only functions that the package marks with `pub` can be used like this. `feats` can be a kernel package or a model package, but not a library with Stan functions: those are written in Stan, not in Lapis.
+
+### Comments that explain a function
+
+A comment directly above a function is its documentation. You see it in the editor when you point at the function, and in `laplace doc`. It works as [in a library](/language/doc-comments/):
+
+```lapis
+/**
+ * @brief Moves a point in a random direction.
+ * @param x The point.
+ * @return The new point.
+ */
+pub vector jump(vector x) {
+  return x + std_normal_rng(rows(x));
+}
+```
+
+## Finding mistakes
+
+Laplace checks types and names before it runs anything. The editor extension shows the same messages while you type. Here are some that you will meet:
+
+| Message | What to do |
+| --- | --- |
+| ``unknown name `esp` `` | A typing mistake, or the variable was not declared |
+| `` `x` is real, but this is vector `` | You wrote `real x = ...`, but the right side is a vector |
+| `` `q` is a built-in and cannot be assigned `` | Make a copy: `vector[dim] q_new = q;` |
+| `expected ... an operator` at the start of a line | Often, a `;` is missing at the end of the line **before** |

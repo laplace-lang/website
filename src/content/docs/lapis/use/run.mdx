@@ -45,6 +45,7 @@ chain 4: 1000 warmup + 1000 draws, 6978 + 5296 gradient evaluations; 0.01 s warm
 ./beans-2.csv
 ./beans-3.csv
 ./beans-4.csv
+summary: max R-hat 1.002 (sigma); min ESS bulk 1390 (height), tail 1883 (height); 0 divergent; 0 at max tree depth
 ```
 
 This happened:
@@ -53,8 +54,31 @@ This happened:
 2. It prepared the model for sampling. This takes a while the first time, and is skipped as long as the model does
    not change.
 3. It ran four chains at the same time, and wrote one file with results for each.
+4. It checked the chains, and printed a summary.
 
 The sampler was NUTS, because we did not ask for another one.
+
+### The summary
+
+The last line tells you if you can trust the run. Let us read it:
+
+| Part | Meaning |
+| --- | --- |
+| `max R-hat 1.002 (sigma)` | The **worst** R-hat of all parameters, and whose it is. Close to 1 means that the chains agree. |
+| `min ESS bulk 1390 (height)` | The **smallest** effective sample size, for the middle of the distribution |
+| `tail 1883 (height)` | The same for the edges, which matter for intervals |
+| `0 divergent` | How many steps of NUTS or HMC went wrong |
+| `0 at max tree depth` | How often NUTS had to stop before it was finished |
+
+If one of these is bad, a warning follows. Here is the same model with `--sampler rwm`, which is much too slow for only 1000 draws:
+
+```
+summary: max R-hat 1.660 (sigma); min ESS bulk 6 (sigma), tail 11 (sigma)
+warning: R-hat is above 1.01 for 5 of 5 quantities (worst: sigma, 1.660): the chains have not mixed, so do not use the draws yet. help: a longer warmup and more draws; if it stays high, look for separate modes or a parameterisation the sampler finds hard
+warning: ESS is below 100 per chain (400) for 5 of 5 quantities (lowest: sigma, 6): their estimates are uncertain. help: more draws
+```
+
+With `--quiet`, the summary is not printed. Warnings always are.
 
 ## Reading the results
 
@@ -70,7 +94,7 @@ fit <- as_cmdstan_fit(paste0("beans-", 1:4, ".csv"))
 fit$summary()
 ```
 
-```
+``` wrap=false
 # A tibble: 5 × 10
   variable   mean  median     sd    mad     q5    q95  rhat ess_bulk ess_tail
   <chr>     <dbl>   <dbl>  <dbl>  <dbl>  <dbl>  <dbl> <dbl>    <dbl>    <dbl>
@@ -97,19 +121,24 @@ Here `plant` is the list from [Your first model](/start/first-model/#6-run-it). 
 </TabItem>
 <TabItem label="Python">
 
-CmdStanPy cannot read these files yet. They are simple tables, so you can load them with `pandas` and pass them to
-[ArviZ](https://www.arviz.org):
+CmdStanPy cannot read these files yet. But Laplace can write the results [as a NumPy file](/lapis/use/output/#one-numpy-file) instead, which is
+easier in Python anyway. Add `--output-format npz`:
+
+```sh
+laplace sample beans.laplace --data plant.json --seed 1 --output-format npz
+```
+
+You get one file, `beans.npz`, for all chains. Pass its arrays to [ArviZ](https://www.arviz.org):
 
 ```python title="beans/read.py"
 import arviz as az
 import numpy as np
-import pandas as pd
 
-chains = [pd.read_csv(f"beans-{i}.csv", comment="#") for i in range(1, 5)]
-names = [name for name in chains[0] if not name.endswith("__")]
-posterior = {name: np.stack([chain[name] for chain in chains]) for name in names}
+file = np.load("beans.npz")
+draws = {name: file[name] for name in file.files
+         if not name.endswith("__") and name != "_provenance.json"}
 
-print(az.summary(az.from_dict({"posterior": posterior})))
+print(az.summary(az.from_dict({"posterior": draws})))
 ```
 
 Names that end in `__`, such as `lp__`, describe the sampler and not the model, so we leave them out here.
@@ -130,13 +159,14 @@ Add `--sampler` with one of these:
 | `--sampler hmc`, `mala` or `rwm` | Another [built-in sampler](/lapis/use/built-in/) |
 | `--sampler mine.lapsampler` | A [combination](/lapis/combine/first/) that you describe in a file |
 | `--sampler mine.lapis` | A [kernel](/lapis/write/first/) that you wrote |
-| `--sampler library::kernel` | A kernel from a [library](/lapis/share/packages/) |
 
 For example:
 
 ```sh
 laplace sample beans.laplace --data plant.json --sampler mala --seed 1
 ```
+
+A kernel from a [package](/lapis/share/packages/#using-a-kernel-from-a-package) always needs a `.lapsampler` file, because that file says which package it comes from.
 
 ## Changing the settings of a sampler
 
@@ -153,7 +183,32 @@ Laplace tells you which ones there are:
 error: `nuts` has no setting `foo`; its settings are: step_size, target_accept, max_depth
 ```
 
-A `.lapsampler` file contains its own settings, so `--set` does not work with it.
+### In a sampler file
+
+A `.lapsampler` file contains its own settings. You can still change them for one run. Because the file can have several lines, you write the name of the
+line in front. The name is what comes after `as`, or the names of the parameters, or `rest`:
+
+```lapsampler title="beans/split.lapsampler"
+sampler split {
+  kernel {
+    block(height, midpoint, speed) as curve : nuts();
+    rest : adapt(rwm());
+  }
+}
+```
+
+```sh
+laplace sample beans.laplace --data plant.json --sampler split.lapsampler \
+  --set curve.max_depth=6 --set rest.step_size=0.5
+```
+
+If you misspell a name, you see which ones there are:
+
+```
+error: split.lapsampler:0:0: --set curv.max_depth: no kernel line is labelled `curv`; the labels are: curve, rest
+```
+
+Without a name in front, `--set` changes the first line of the file.
 
 ## Changing the run
 
@@ -169,8 +224,11 @@ These options work with every sampler:
 | `--seed` | The starting point for the random numbers | Random |
 | `--init` | Where the chains start | 2 |
 | `--output-dir` | The folder for the results | The current folder |
+| `--output-format` | `csv`, or `npz` for [one NumPy file](/lapis/use/output/#one-numpy-file) | `csv` |
+| `--variables` | Only save these parameters, for example `--variables height,sigma` | All |
+| `--quiet` | Do not print the summary | |
 
-Three of them need a few more words.
+Four of them need a few more words.
 
 ### `--seed`: getting the same result again
 
@@ -199,6 +257,30 @@ laplace sample beans.laplace --data plant.json --init start.json
 Here you write the original values, so `sigma` and not its logarithm. All chains then start at the same point. It is better to start
 them at different points, because otherwise R-hat has less chance to find a problem. To do that, repeat `--init` with one file for each chain.
 
+### `--variables`: saving only what you need
+
+A model with thousands of parameters makes large files. Often you only need a few of them:
+
+```sh
+laplace sample beans.laplace --data plant.json --variables height,sigma
+```
+
+All parameters are still sampled, and the columns about the sampler are always saved. You name whole parameters: `beta`, but not `beta[1]`. A
+[`posterior quantities`](/language/posterior-quantities/) block still sees everything.
+
+A name that does not exist is an error:
+
+```
+error: --variables: the model has no `hieght`; its variables are: height, midpoint, speed, sigma
+```
+
+Laplace checks this only after the model was compiled, but before the sampling starts.
+
+## The data file
+
+Besides JSON, `--data` accepts NumPy files: an `.npz` file with one array for each name, or a folder with one `.npy` file for each.
+[Data and parameters](/lapis/laplace/data/#the-data-file) shows how to write them. For a Stan model, this is a convenience, and not faster.
+
 <Aside type="tip">
 Always set `--output-dir` when you compare samplers. Otherwise the second run overwrites the files of the first one:
 `--output-dir results/mala`.
@@ -206,7 +288,7 @@ Always set `--output-dir` when you compare samplers. Otherwise the second run ov
 
 ## Did it work?
 
-Check this after every run, whatever sampler you used:
+The [summary](#the-summary) checks these three things after every run, whatever sampler you used:
 
 1. **R-hat** is close to 1, at most about 1.01, for all parameters.
 2. **The effective sample size** is large enough: at least 400 in total, for both `ess_bulk` and `ess_tail`.

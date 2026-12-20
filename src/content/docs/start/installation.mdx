@@ -52,7 +52,7 @@ If there is no ready-made version for your computer, you can build Laplace yours
 need [Rust](https://rustup.rs) for this:
 
 ```sh
-cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.5.0 laplace
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace
 ```
 
 </TabItem>
@@ -65,7 +65,7 @@ laplace --version
 ```
 
 ```
-laplace 0.5.0 (d7604e3)
+laplace 0.7.0
 ```
 
 If you see a version number, you are done with this step.
@@ -182,8 +182,10 @@ fit <- model$sample(data = my_data)
 `model` is an ordinary `cmdstanr` model, so everything you know about `cmdstanr` works as
 before. You still need Laplace and `cmdstanr` themselves, from the steps above.
 
+[cmdlaplacer](/tooling/cmdlaplacer/) describes everything that the package can do.
+
 In Python you do not need an extra package. Compile the model with `laplace build`, and
-open the resulting `.stan` file with CmdStanPy.
+open the resulting `.stan` file with CmdStanPy: see [Laplace from Python](/tooling/python/).
 
 ## Custom samplers
 
@@ -196,7 +198,7 @@ the same version as Laplace. For now you have to build it yourself, with
 [Rust](https://rustup.rs):
 
 ```sh
-cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.5.0 laplace-sample
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace-sample
 ```
 
 ## Update Laplace

@@ -42,6 +42,11 @@ vector scaled_time(vector t, real midpoint, real speed) {
 }
 ```
 
+<Aside type="tip" title="Starting from nothing">
+`laplace new library curves` makes a folder `curves` with a `laplace.toml`, a `.laplacelib` file with one example function, and a test for it. Then you only
+replace the example with your own functions. On this page we do it by hand, so that you see what each file is for.
+</Aside>
+
 These are ordinary Stan functions, with two things added:
 
 - **`pub`** marks the functions that others may use. `scaled_time` does not have it, so it stays

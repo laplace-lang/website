@@ -1,0 +1,319 @@
+---
+title: "cmdlaplacer: Laplace from R"
+description: "Build, run and analyse Laplace models from R, with every function explained."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`cmdlaplacer` is a small R package that connects Laplace to [cmdstanr](https://mc-stan.org/cmdstanr/). You give it a `.laplace` file, and you get back
+the objects that you already know from `cmdstanr`. You never have to leave R.
+
+| Function | What it does |
+| --- | --- |
+| [`laplace_model()`](#build-a-model) | Builds a `.laplace` file, and returns a `cmdstanr` model |
+| [`laplace_posterior()`](#posterior-quantities) | Runs the `posterior quantities` block for a fit |
+| [`laplace_sample()`](#other-samplers) | Runs a model with another sampler |
+| [`laplace_population_summary()`](#groups-of-chains) | Checks a run where the chains work together |
+| [`laplace_install_git()`](#add-a-library) | Adds a library from a git repository |
+| [`laplace_install()`](#install-the-compiler) | Installs the Laplace compiler |
+
+## Installation
+
+```r
+install.packages("remotes")
+remotes::install_github("laplace-lang/cmdlaplacer")
+```
+
+You also need the [compiler](/start/installation/#install-laplace) and [cmdstanr](/start/installation/#install-stan). `laplace_sample()` additionally needs the
+[sampler tool](/start/installation/#custom-samplers).
+
+The examples on this page use the model `beans.laplace` from [Your first model](/start/first-model/), and its data:
+
+```r
+library(cmdlaplacer)
+
+plant <- list(
+  N = 13,
+  day = c(3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39),
+  cm = c(1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5)
+)
+```
+
+## Build a model
+
+```r
+model <- laplace_model("beans.laplace")
+fit <- model$sample(data = plant, seed = 1)
+fit$summary(c("height", "sigma"))
+```
+
+``` wrap=false
+# A tibble: 2 × 10
+  variable   mean median    sd   mad     q5   q95  rhat ess_bulk ess_tail
+  <chr>     <dbl>  <dbl> <dbl> <dbl>  <dbl> <dbl> <dbl>    <dbl>    <dbl>
+1 height   48.3   48.3   0.655 0.591 47.3   49.3  1.00     1647.    1805.
+2 sigma     0.996  0.954 0.257 0.220  0.669  1.47 1.000    2166.    2480.
+```
+
+`laplace_model()` does two things: it runs `laplace build`, and passes the resulting `.stan` file to `cmdstanr::cmdstan_model()`. The result **is** a `cmdstanr` model. So everything from its documentation
+works: `$sample()`, `$optimize()`, `$pathfinder()`, and so on.
+
+Call it again whenever you changed the model. If nothing changed, it is quick, because Stan does not compile the same file twice.
+
+**Where it looks for libraries.** The folder of the `.laplace` file is the project. Its `laplace.lock` is used, wherever you started R.
+
+### Options
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `path` | The `.laplace` file | |
+| `stan_only` | `TRUE`: only build, and return the path of the `.stan` file. Does not need `cmdstanr`. | `FALSE` |
+| `out_dir` | The folder for the `.stan` file | `build/` next to the model |
+| `split_functions` | `TRUE`: put each library [into a file of its own](/language/generated-stan/#keeping-the-libraries-in-separate-files) | `FALSE` |
+| `...` | Passed on to `cmdstan_model()` | |
+
+The last line is useful, for example, for models that use several threads:
+
+```r
+model <- laplace_model("beans.laplace", cpp_options = list(stan_threads = TRUE))
+```
+
+### When the model has a mistake
+
+You see the message of the compiler, as in the terminal:
+
+```
+Error : `laplace build` failed for /home/you/garden/beans/bad.laplace:
+error: `trees` is imported but not recorded in laplace.lock -- run `laplace add trees` first
+```
+
+Mistakes in the Stan code itself are reported by `cmdstanr`, as usual.
+
+## Posterior quantities
+
+A model can end with a [`posterior quantities`](/language/posterior-quantities/) block, which calculates results from all the draws at once. For example:
+
+```laplace
+posterior quantities {
+  int S = size(height);
+
+  // How likely is it that the plant ends up taller than 49 cm?
+  int tall = 0;
+  for (s in 1:S) {
+    tall += height[s] > 49;
+  }
+  real p_tall = tall * 1.0 / S;
+
+  // A 90% interval for the final height.
+  array[2] real interval = quantile(to_vector(height), {0.05, 0.95});
+}
+```
+
+Sample as usual, then run the block:
+
+```r
+result <- laplace_posterior(fit, model, data = plant)
+result$p_tall
+result$interval
+```
+
+```
+[1] 0.11825
+[1] 47.27736 49.34697
+```
+
+You get a list with one entry for each variable of the block: numbers, vectors or matrices.
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `fit` | The fit, or the paths of its CSV files | |
+| `model` | The model from `laplace_model()`, or the path of the `.laplace` file | |
+| `data` | The same data as for the sampling | `NULL` |
+| `thin` | Only use every n-th draw of each chain | 1 |
+| `seed` | For random numbers in the block | the seed of the fit |
+| `cmdstan` | The CmdStan folder | the newest one |
+
+**Where a result came from** is stored with it, so that you can still find out months later:
+
+```r
+attr(result, "provenance")
+```
+
+```
+ $ laplace      : chr "0.7.0"
+ $ source       : chr "beans.laplace"
+ ...
+ $ draws        : int 4000
+ $ thin         : int 1
+ $ seed         : int 1
+ $ runner       : chr "CmdStan (cmdstan-2.39.0)"
+```
+
+This function needs Laplace 0.7 or newer.
+
+## Other samplers
+
+`laplace_sample()` runs a model with a [sampler from Laplace](/lapis/use/run/) instead of Stan's NUTS:
+
+```r
+fit <- laplace_sample("beans.laplace", data = plant, sampler = "hmc", seed = 1,
+                      sampler_args = list(steps = 20, target_accept = 0.9))
+fit$summary()
+```
+
+The result is a `cmdstanr` fit again, so `$summary()`, `$draws()` and packages such as `bayesplot` work as before. Notice that there is only **one** step: the function builds, samples and reads the results.
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `model` | A `.laplace` file, a `.stan` file, or a `cmdstanr` model | |
+| `data` | A list, or the path of a JSON file | `NULL` |
+| `sampler` | The sampler: see below | `"nuts"` |
+| `sampler_args` | Its settings, as a list | none |
+| `chains` | The number of chains | 4 |
+| `seed` | A number, to get the same result again | random |
+| `iter_warmup` | Warmup steps for each chain | 1000 |
+| `iter_sampling` | Steps after that | 1000 |
+| `output_dir` | The folder for the result files | a temporary folder |
+
+### Which sampler
+
+| You write | What runs |
+| --- | --- |
+| `"nuts"`, `"hmc"`, `"mala"`, `"rwm"` | A [built-in sampler](/lapis/use/built-in/) |
+| `"split.lapsampler"` | A [combination](/lapis/combine/first/) that you describe in a file |
+| `"walk.lapis"` | A [kernel](/lapis/write/first/) that you wrote |
+
+The paths are seen from the current folder of R (`getwd()`).
+
+For a sampler file with several lines, write the name of the line in front of the setting, as [on the command line](/lapis/use/run/#in-a-sampler-file):
+
+```r
+fit <- laplace_sample("beans.laplace", data = plant, seed = 1,
+                      sampler = "split.lapsampler", iter_sampling = 20000,
+                      sampler_args = list(curve.max_depth = 6, rest.step_size = 0.5))
+```
+
+### Reading the messages
+
+After the sampling, Laplace prints its [summary](/lapis/use/run/#the-summary), with warnings if something is wrong. `laplace_sample()` then tells you which of Stan's diagnostics make no sense for this sampler:
+
+```
+Tree depth doesn't apply to hmc: `treedepth__` is NaN in every draw. See n_grad__ and accept_stat__ instead.
+```
+
+This is not a problem. It only prevents you from reading something into a column that is empty.
+
+### With a posterior quantities block
+
+If the model has this block, it runs by itself, and the results are attached to the fit:
+
+```r
+attr(fit, "posterior_quantities")$p_tall
+```
+
+### Keeping the files
+
+The result files are in a temporary folder, and disappear when you close R. To keep them, set `output_dir`:
+
+```r
+fit <- laplace_sample("beans.laplace", data = plant, seed = 1, output_dir = "results")
+list.files("results")
+```
+
+```
+[1] "beans-1.csv" "beans-2.csv" "beans-3.csv" "beans-4.csv" "data.json"
+```
+
+### What it costs
+
+To [compare samplers fairly](/lapis/use/output/#comparing-samplers-fairly), you need to know how often the model was evaluated. The columns `n_grad__` and `n_logp__` count this:
+
+```r
+sum(fit$sampler_diagnostics()[, , "n_grad__"])
+```
+
+```
+[1] 21234
+```
+
+## Groups of chains
+
+In some samplers, many chains work together and learn from each other: a [population](/lapis/combine/population/). The usual R-hat is then misleading, because the chains are not independent. `laplace_population_summary()` compares
+the groups instead. Here are four groups of 20 chains:
+
+```lapsampler title="crowd.lapsampler"
+sampler crowd {
+  kernel {
+    rest : adapt(demc());
+  }
+  population {
+    size = 20;
+  }
+}
+```
+
+```r
+fit <- laplace_sample("beans.laplace", data = plant, sampler = "crowd.lapsampler",
+                      iter_warmup = 2000, iter_sampling = 5000, seed = 1)
+laplace_population_summary(fit, c("height", "sigma"))
+```
+
+``` wrap=false
+  variable      mean        sd rhat_nested rhat_nested_limit rhat_nested_ok ess_population ess_members
+1   height 41.258073 16.390292    1.029294          1.001556          FALSE       85.56612    109.8147
+2    sigma  6.259386  7.744875    1.157534          1.001559          FALSE       18.91507    111.9328
+```
+
+Look at the column `rhat_nested_ok` first. It is `FALSE` here, so this run **failed**, and indeed the mean of `height` is far from the correct 48.3: some chains got lost far away from the others. [Starting points](/lapis/combine/init/) shows what helps.
+
+## Add a library
+
+Usually you add libraries in the terminal, with `laplace add`. For a library in a git repository, you can also do it from R:
+
+```r
+laplace_install_git(
+  "curves",
+  "https://github.com/your-name/curves",
+  tag = "0.1.0",
+  project_dir = "beans"
+)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `name` | The name of the library |
+| `repo` | The address of the repository |
+| `tag` or `rev` | The version: a tag, or a commit. Exactly one of the two. |
+| `subdir` | The folder of the library in the repository, if it is not at the top |
+| `project_dir` | The folder of your model |
+
+There is no function for libraries from the registry yet. Use the terminal, or call the compiler from R, inside the folder of your model:
+
+```r
+system("laplace add gaussian_process")
+```
+
+## Install the compiler
+
+If `laplace` is not on your computer, `laplace_model()` offers to install it when you use R interactively. In a script it never asks, but stops with an error. You can also start the installation yourself:
+
+```r
+laplace_install()
+```
+
+This builds the compiler from its source code, so it needs `git` and [Rust](https://rustup.rs), and takes a minute. The [normal installer](/start/installation/#install-laplace) is faster and needs neither.
+
+<Aside type="caution" title="If R does not find laplace">
+RStudio and Positron do not always read the settings of your terminal. If `Sys.which("laplace")` gives an empty text in R, but the command works in the terminal, add this line to the file `~/.Renviron`, and start R again:
+
+```
+PATH="${HOME}/.local/bin:${PATH}"
+```
+</Aside>
+
+## What it cannot do yet
+
+- **Run a [target](/lapis/laplace/target/)**, or use the JAX backend. Use `laplace sample` in the terminal, and read the files with `cmdstanr::as_cmdstan_fit()`.
+- **Set `--thin`, `--init` or `--variables`** in `laplace_sample()`.
+
+In both cases, the terminal can do more, and R can read the results.

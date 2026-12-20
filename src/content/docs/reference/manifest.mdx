@@ -35,7 +35,7 @@ Other keys are ignored, so that a newer compiler can add keys that older ones sk
 `install`, `add`, `update` and `remove` warn about each one, so a misspelling does not go unnoticed:
 
 ```
-warning: laplace.toml: `laplce` is not a key laplace 0.5.0 knows, so it is ignored (did you mean `laplace`?)
+warning: laplace.toml: `laplce` is not a key laplace 0.7.0 knows, so it is ignored (did you mean `laplace`?)
 ```
 
 ## A package
@@ -214,12 +214,12 @@ commas; a version fits when it meets all of them.
 
 <Aside type="caution">
 A range without an operator means `^`. So `laplace = "0.4"` does **not** mean "0.4 or newer": it
-means 0.4.x only, and compiler 0.5.0 refuses the project. For the compiler, write
+means 0.4.x only, and compiler 0.7.0 refuses the project. For the compiler, write
 `laplace = ">=0.4"`. The message says so:
 
 ```
-error: laplace.toml requires laplace 0.4, which ends before this compiler (laplace 0.5.0)
-  help: a range without an operator means `^0.4`, which does not include laplace 0.5.0; if newer compilers are fine, write `laplace = ">=0.4"`
+error: laplace.toml requires laplace 0.4, which ends before this compiler (laplace 0.7.0)
+  help: a range without an operator means `^0.4`, which does not include laplace 0.7.0; if newer compilers are fine, write `laplace = ">=0.4"`
 ```
 </Aside>
 

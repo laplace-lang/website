@@ -1,0 +1,191 @@
+---
+title: "The log density function"
+description: "How to write a model as a function: from Stan's ~ lines to a sum, what is allowed, and how to keep it fast."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The heart of a [target](/lapis/laplace/target/) is a function. It gets the data and one set of parameter values, and returns one number: the
+logarithm of how plausible these values are. The sampler calls it again and again, with different values.
+
+This page shows how to write such a function. You write it in [Lapis](/lapis/write/language/), the same language as the kernels.
+
+## From a `~` to a sum
+
+In Stan, you write one line for each distribution. In a function, each of these lines becomes one term, and you add them up:
+
+| Stan | The term |
+| --- | --- |
+| `sigma ~ normal(0, 5);` | `normal_lpdf(sigma \| 0, 5)` |
+| `cm ~ normal(mu, sigma);` | `normal_lpdf(cm \| mu, sigma)` |
+| `y ~ poisson(rate);` (whole numbers) | `poisson_lpmf(y \| rate)` |
+| `target += something;` | `something` |
+
+Read the `|` as "given": the first one is "the log density of `sigma`, given mean 0 and standard deviation 5". For whole numbers, the name ends in
+`_lpmf` instead of `_lpdf`.
+
+So this Stan model:
+
+```stan
+model {
+  sigma ~ normal(0, 5);
+  mu ~ normal(0, 10);
+  y ~ normal(mu, sigma);
+}
+```
+
+becomes this function:
+
+```lapis
+functions {
+  real my_model(vector y, real mu, real sigma) {
+    return normal_lpdf(sigma | 0, 5)
+         + normal_lpdf(mu | 0, 10)
+         + normal_lpdf(y | mu, sigma);
+  }
+}
+```
+
+Why a sum? Probabilities are multiplied, and the logarithm turns a product into a sum.
+
+**Write everything that belongs to the model**: the prior of each parameter, and the likelihood. A parameter without its own term has a flat prior, as in Stan.
+
+**Do not add a correction for limits** such as `<lower=0>`. Laplace does this for you.
+
+**The function returns a `real`.** Anything else is an error.
+
+## Steps in between
+
+What you would write into `transformed parameters` in Stan is a normal variable here:
+
+```lapis title="radon.lapis" {4}
+functions {
+  real radon(array[] int group, vector floor, vector y,
+             real mu, real tau, vector z, real beta, real sigma) {
+    vector[rows(z)] a = mu + tau * z;
+    return normal_lpdf(mu | 0, 5) + normal_lpdf(tau | 0, 1)
+         + std_normal_lpdf(z) + normal_lpdf(beta | 0, 2)
+         + exponential_lpdf(sigma | 1)
+         + normal_lpdf(y | a[group] + beta * floor, sigma);
+  }
+}
+```
+
+The values of `a` are not saved. If you need them, calculate them from the draws afterwards.
+
+A function does not know names like `N` or `J` unless you pass them. Ask for the size instead: `rows(v)` for a vector, `rows(M)` and `cols(M)` for a matrix, `size(a)`
+for an array.
+
+<Aside type="caution" title="Some names are taken">
+`lp`, `q`, `grad` and `dim` mean something in a [kernel](/lapis/write/position/), and therefore cannot be variables anywhere in Lapis. This is easy to forget, because `lp` is
+a common name for a sum like this. Call it `total`:
+
+```
+colours.lapis:3:5: `lp` is a built-in and cannot be redeclared
+```
+</Aside>
+
+## Building it from smaller functions
+
+A function can call others. Long models become much easier to read if each part has a name:
+
+```lapis
+functions {
+  vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+
+  real beans(vector day, vector cm, real height, real midpoint,
+             real speed, real sigma) {
+    return normal_lpdf(height | 50, 20)
+         + normal_lpdf(midpoint | 20, 10)
+         + normal_lpdf(speed | 0, 1)
+         + normal_lpdf(sigma | 0, 5)
+         + normal_lpdf(cm | logistic(day, height, midpoint, speed), sigma);
+  }
+}
+```
+
+The functions can also be in other places:
+
+- **Another `.lapis` file in the same folder.** All functions of a folder belong together, so you can call them directly. This also means that the same name must not be
+  used twice in a folder, and that a mistake in one file is reported for all of them. So give each project its own folder.
+- **A package.** Import it at the top of the file, and write its name in front:
+
+  ```lapis title="beans.lapis"
+  library {
+    import growth
+  }
+
+  functions {
+    real beans(vector day, vector cm, real height, real midpoint,
+               real speed, real sigma) {
+      return normal_lpdf(height | 50, 20)
+           + normal_lpdf(midpoint | 20, 10)
+           + normal_lpdf(speed | 0, 1)
+           + normal_lpdf(sigma | 0, 5)
+           + normal_lpdf(cm | growth::logistic(day, height, midpoint, speed), sigma);
+    }
+  }
+  ```
+
+  This works for [model packages](/lapis/laplace/packages/) and [kernel packages](/lapis/share/packages/). Libraries with Stan functions cannot be used here, because they are written in Stan.
+
+## Keeping it fast
+
+**Work with whole vectors.** `normal_lpdf(cm | mu, sigma)` with two vectors is one operation. A loop over the observations gives the same result, but JAX runs it step by step.
+On a graphics card, this is often 10 to 100 times slower, so `laplace sampler check` tells you:
+
+```
+warning: radon.lapis:4:5: a loop in a target (`radon` reaches it): JAX runs its iterations one after another, typically 10-100x slower on a GPU than the same work on whole vectors. help: write it with vector operations, e.g. `normal_lpdf(y | mu, sigma)` over a vector `y` instead of a sum over `y[n]`
+```
+
+Common loops, and what to write instead:
+
+| Instead of a loop with | Write |
+| --- | --- |
+| `a[group[n]]` | `a[group]`, for all observations at once |
+| `x[n] * b[n]`, added up | `dot_product(x, b)` |
+| `x[n] * b[n]`, one for each `n` | `x .* b` |
+| `dot_product(row(X, n), beta)` | `X * beta` |
+
+A warning is not an error. For a short loop on your processor, you can ignore it.
+
+**Many small matrices.** If you have an array of matrices and want to multiply all of them, `batch_multiply(A, B)` does it in one operation, instead of a loop. See
+[Functions](/reference/lapis/#matrices) in the reference.
+
+## What the function may not do
+
+The same arguments must always give the same number, and JAX must be able to follow the calculation backwards, because that is how it gets the gradient. This rules out a few
+things, in the function and in every function that it calls:
+
+- **No random numbers.**
+
+  ```
+  beans.lapis:3:19: `normal_rng()` draws random numbers, which is not allowed in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: a log density is deterministic; draws belong in a kernel
+  ```
+
+- **No `while`, `break` or `continue`.** A `for` loop over a range that the data fixes is fine.
+
+  ```
+  beans.lapis:6:5: `while` in a target: `beans` is a log density, which must be a pure, differentiable function of its arguments. help: JAX cannot differentiate a loop whose length depends on values; use `for` over a range fixed by the data
+  ```
+
+- **Nothing from the sampler**, such as `q`, `lp` or `log_density()`. Those are for kernels.
+
+## Two surprises for Stan users
+
+**An `if` that depends on a parameter calculates both branches**, and then keeps one. The same is true for `condition ? a : b`. Usually you do not notice. But if the other branch is not a number,
+for example `log(x)` for a negative `x`, the gradient can become invalid, even though that branch is not used. Make both branches safe first, for example with `log(fmax(x, 1e-12))`.
+
+**An invalid value gives `-inf`, not a message.** If a scale becomes negative, Stan prints a message and rejects the step. Here, the log density becomes $-\infty$, and the step is rejected silently. If
+a chain never moves, this is the first thing to look for.
+
+## The number itself
+
+The column `lp__` in the result files is the value of your function, plus the correction for limits. It is **not** the same number as in Stan, even for the same model: a `~` in Stan leaves out constants, and `_lpdf` includes them.
+The difference is a fixed amount, so it does not change the draws. The result files say which one it is:
+
+```
+# lp__ = target (constants included)
+```

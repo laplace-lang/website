@@ -59,6 +59,33 @@ h1#_top {
 /* Landing page: soft violet glow behind the calligraphic L */
 .hero {
 	position: relative;
+	isolation: isolate;
+}
+/* Behind it, three Laplace densities with their peak at the L
+   (drawn by scripts/laplace-density.py) */
+.hero::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	inset-block: 0;
+	left: 50%;
+	width: 100vw;
+	transform: translateX(-50%);
+	background: url('../assets/laplace-density.svg') 50% 0 / 90rem 23rem no-repeat;
+	pointer-events: none;
+}
+:root[data-theme='light'] .hero::before {
+	background-image: url('../assets/laplace-density-light.svg');
+}
+@media (min-width: 50rem) {
+	/* The L is in the right column */
+	.hero::before {
+		background-position: calc(50% + min(22rem, 31vw)) 100%;
+		background-size: min(240rem, 250vw) 100%;
+	}
+}
+[data-has-hero] .page {
+	overflow-x: clip;
 }
 .hero > img {
 	filter: drop-shadow(0 0 3.5rem var(--lp-glow));

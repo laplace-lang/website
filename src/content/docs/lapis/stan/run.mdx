@@ -1,0 +1,164 @@
+---
+title: "Running Stan models"
+description: "How laplace sample runs .stan and .laplace files, what it takes from Stan, and what is different from CmdStan."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+You do not have to rewrite anything to use a Lapis sampler. If you have a model in Stan, or in Laplace, it works with every sampler in this section, also with the ones you write yourself:
+
+```sh
+laplace sample model.stan --data data.json --sampler mala
+```
+
+The model stays in Stan, and only the sampler is different. This page explains how that works, and what to expect.
+
+## Who does what
+
+A sampler needs very little from a model: for a point $q$, it asks for the log density $\ell(q)$, and often for the gradient $\nabla \ell(q)$. Where the answer comes from does not matter to it.
+
+So the work is shared:
+
+| | Who |
+| --- | --- |
+| Reading the model, checking its types | Stan |
+| Calculating the log density and the gradient | Stan |
+| Transforming limited parameters (`<lower=0>`, `simplex`, ...) | Stan |
+| `transformed parameters` and `generated quantities` | Stan |
+| Deciding where to go next, accepting and rejecting | **the sampler**, from Laplace |
+| Warmup: learning the step size and the scales | **the sampler**, from Laplace |
+| Running the chains, writing the result files | Laplace |
+
+Laplace asks Stan's compiler to turn the model into a small library, and calls it directly. A free tool, [BridgeStan](https://github.com/roualdes/bridgestan), makes this possible. Laplace
+downloads and uses it by itself, so you do not have to install it.
+
+This means: **every Stan model works**, with all of Stan's types and functions. Laplace does not need to understand the model.
+
+## `.stan` or `.laplace`?
+
+Both work, and the command is the same:
+
+```sh
+laplace sample beans.stan --data plant.json
+laplace sample beans.laplace --data plant.json
+```
+
+For a `.laplace` file, Laplace first builds the `.stan` file, as `laplace build` does. If you start something new, we recommend `.laplace`: you can use
+[libraries](/libraries/using/), [templates](/language/templates/) and a [`posterior quantities`](/language/posterior-quantities/) block. For an existing `.stan` file, there is nothing to change.
+
+## A complete example
+
+Here is the bean model as plain Stan. It contains things that are often a problem for other samplers: limited parameters, a function, and `generated quantities`.
+
+```stan title="plain.stan"
+functions {
+  vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+}
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+}
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+  cm ~ normal(logistic(day, height, midpoint, speed), sigma);
+}
+generated quantities {
+  real day50 = logistic([50]', height, midpoint, speed)[1];
+}
+```
+
+We run it twice: with NUTS, and with a combination of two samplers from the page about [blocks](/lapis/combine/blocks/#giving-a-block-a-name), where NUTS moves the curve and a random walk moves `sigma`:
+
+```lapsampler title="split.lapsampler"
+sampler split {
+  kernel {
+    block(height, midpoint, speed) as curve : nuts();
+    rest : adapt(rwm());
+  }
+}
+```
+
+```sh
+laplace sample plain.stan --data plant.json --seed 1 --output-dir nuts
+laplace sample plain.stan --data plant.json --sampler split.lapsampler \
+  --draws 20000 --thin 10 --seed 1 --output-dir split
+```
+
+| | NUTS | `split.lapsampler` |
+| --- | --- | --- |
+| `height` | 48.298 ± 0.634 | 48.288 ± 0.634 |
+| `midpoint` | 18.060 ± 0.244 | 18.050 ± 0.244 |
+| `speed` | 0.247 ± 0.012 | 0.247 ± 0.013 |
+| `sigma` | 0.995 ± 0.268 | 0.998 ± 0.279 |
+| `day50` (from `generated quantities`) | 48.278 ± 0.629 | 48.268 ± 0.628 |
+
+The same posterior, and `day50` is there both times, because Stan calculates it.
+
+In a sampler file, you use the names from Stan's `parameters` block. Only whole parameters can be named, and only parameters, not transformed ones. [The rules](/lapis/combine/blocks/#the-rules) are on the page about blocks.
+
+## What the sampler sees
+
+This matters if you write your own kernel, or wonder about a result.
+
+**One vector, without limits.** Stan puts all parameters into one long vector `q`, and transforms the limited ones first: `height` with `<lower=0>` becomes its logarithm. A kernel moves this vector. So a step of size 0.1
+means "about 10%" for `height`, not "0.1 cm". The result files contain the original values again.
+
+**The length of `q`** can be smaller than the number of values in the results. A `simplex[4]` has only 3 free numbers, because the last one follows from the others.
+
+**Only the changes matter.** `lp__` leaves out constants, as in Stan. The header of the result files says so:
+
+```
+# lp__ = stan (constants dropped by ~)
+```
+
+## What it costs
+
+- **The first run compiles the model**, which takes about as long as with CmdStan. After that, it is stored in `~/.laplace/cache`, and used again until the model changes. New data does not need a new compilation.
+- **Every call is fast.** Laplace calls the compiled model directly, in the same program.
+- **It runs on the processor**, with one thread for each chain.
+
+## On JAX
+
+You can also add `--backend jax`. It works, but it does not help:
+
+```
+warning: a Stan model on the JAX backend runs through BridgeStan, on the CPU: every evaluation leaves JAX, so there is no speedup and the CPU backend (drop --backend jax) is faster. This path is for conformance testing. help: for the GPU, write the model as a `target { }` in a .lapsampler, or as a JAX function (--target file.py:function)
+```
+
+Stan's calculations are C++ code for the processor, and cannot move to a graphics card. If you need that, the model has to be written again: see [From Stan to a target](/lapis/stan/translate/).
+
+## Compared with CmdStan
+
+| | CmdStan | `laplace sample` |
+| --- | --- | --- |
+| Samplers | Stan's NUTS, HMC | NUTS and all others in this section |
+| Also optimises, variational inference, Pathfinder | yes | no |
+| Result files | CSV | the same CSV format, or [`.npz`](/lapis/use/output/#one-numpy-file) |
+| Summary after the run | a separate program | [printed at the end](/lapis/use/run/#the-summary) |
+| NUTS gives the same draws for the same seed | — | No: the random numbers are different. The results agree within their random error. |
+
+**For NUTS alone, CmdStan is the better tested choice.** Use `laplace sample` when you want a different sampler, or a mixture.
+
+## When something goes wrong
+
+**A mistake in the model** is reported by Stan, with Stan's message. For a `.laplace` file, the line belongs to the compiled file in `build/`; [this page](/language/generated-stan/#when-stan-reports-an-error) explains how to find it in your own.
+
+**Missing data** is also reported by Stan:
+
+```
+error: chain 1: Failed to construct model: construct() failed with exception: Exception: variable does not exist; processing stage=data initialization; variable name=N; base type=int (in 'plain.stan', line 7, column 2 to column 17)
+```
+
+**It cannot start.** If the log density is not finite at the random starting points, give your own with [`--init`](/lapis/use/run/#--init-where-the-chains-start), as with CmdStan.

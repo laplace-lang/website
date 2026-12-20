@@ -1,8 +1,243 @@
 ---
 title: "Kernel packages"
-description: "Sharing kernels as a library."
+description: "Sharing kernels as a library: creating, describing, testing and using a kernel package."
 ---
 
-import Draft from '../../../../components/Draft.astro';
+import { Aside, FileTree } from '@astrojs/starlight/components';
 
-<Draft planned={["laplace new kernel", "Doc comments", "Functions shared by several kernels", "Using a kernel from a package"]} />
+You wrote a kernel that works well, and others should be able to use it. For this, you put it into a **kernel package**. It works like any other
+[library](/libraries/using/): people add it to their project, the version is locked, and it can be published.
+
+As the example, we share a random walk that usually takes short steps, but sometimes a very long one.
+
+## Creating one
+
+```sh
+laplace new kernel heavy_walk --package walks
+```
+
+```
+  created walks/README.md
+  created walks/kernels/heavy_walk.lapis
+  created walks/laplace.toml
+  created walks/tests/heavy_walk.test.toml
+check it with `laplace sampler check walks/kernels/heavy_walk.lapis`
+```
+
+<FileTree>
+
+- walks/
+  - laplace.toml name, version, and the kind of package
+  - kernels/
+    - heavy_walk.lapis the kernel, one file for each
+  - tests/
+    - heavy_walk.test.toml settings for its test
+  - README.md
+
+</FileTree>
+
+The new kernel is a complete random walk, for you to change. If yours ends with `move` instead of `propose`, add `--kind direct`.
+
+In `laplace.toml`, two lines are special: `kind` says that this is a kernel package, and `laplace` that it needs Laplace 0.7 or newer.
+
+```toml title="walks/laplace.toml"
+name = "walks"
+version = "0.1.0"
+kind = "kernels"
+laplace = ">=0.7"
+```
+
+To add another kernel to the same package, run `laplace new kernel another_walk` inside the folder.
+
+## The kernel
+
+```lapis title="walks/kernels/heavy_walk.lapis"
+functions {
+  /// A random direction: mostly short, sometimes very long.
+  /// @param n How many numbers.
+  pub vector heavy_step(int n) {
+    return std_normal_rng(n) / sqrt(chi_square_rng(3) / 3);
+  }
+}
+
+//@laplace
+//@brief A random walk that sometimes takes a very long step
+//@param eps Size of a typical step (learned in warmup)
+//@param m Scale of each parameter (learned in warmup)
+kernel heavy_walk {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.234);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    propose(q + eps * sqrt(m) .* heavy_step(dim), 0);
+  }
+}
+```
+
+**The name of the file is the name of the kernel.** `kernels/heavy_walk.lapis` contains `kernel heavy_walk`, and people will use it as `walks::heavy_walk`.
+
+Is the `0` in `propose` correct? A step is divided by a random number, but a step and its opposite are still equally likely. So the suggestion is symmetric, and
+[no correction is needed](/lapis/write/ending/).
+
+### Describing it
+
+The comments above the kernel are what others see. `@brief` is one line about the whole kernel, and each `@param` describes one setting. They appear in `laplace doc`, in `laplace sampler list`, and in the editor.
+
+### Functions for several kernels
+
+The functions in a `functions { }` block **outside** the kernel are shared: every kernel of the package can call them, also those in other files.
+
+With `pub`, other people can use such a function in their own `.lapis` files too. Without it, it stays private to the package. The kernels themselves need no `pub`: every file in `kernels/` is public.
+
+## Testing it
+
+In the folder of the package:
+
+```sh
+laplace test
+```
+
+This runs each kernel on models with known answers, as explained in [Testing a kernel](/lapis/share/testing/). Our first run did not get far enough:
+
+``` wrap=false
+target            tier         verdict           max|z|   R-hat min ESS
+std_normal_10     must pass    pass                2.11  1.0012    3099
+corr_gauss_10     must pass    did-not-converge    2.55  1.0143     334
+eight_schools_nc  must pass    pass                1.29  1.0022    2622
+```
+
+(The table is shortened here.) The second model has strongly related parameters, which is hard for a random walk. Laplace suggests how many draws it needs, and we copy that into the test file:
+
+```toml title="walks/tests/heavy_walk.test.toml"
+kernel = "heavy_walk"
+adapt = true
+
+[defaults]
+warmup = 1000
+draws = 100000
+thin = 100
+
+[targets.corr_gauss_10]
+draws = 1000000
+thin = 1000
+```
+
+Now all three pass:
+
+``` wrap=false
+std_normal_10     must pass    pass                2.11  1.0012    3099
+corr_gauss_10     must pass    pass                2.94  1.0026    2580
+eight_schools_nc  must pass    pass                1.29  1.0022    2622
+```
+
+`adapt = true` means that warmup learns the settings during the test, as it will for your users.
+
+## Using a kernel from a package
+
+In the folder of your model, add the package like any other:
+
+```sh
+laplace add walks --path ../walks
+```
+
+```
+added walks@0.1.0 (path+../walks)
+```
+
+(Use `--git` for a package from a git repository, or only the name if it is in the [registry](/libraries/publishing/).)
+
+Then write a sampler file. It imports the package and names the kernel:
+
+```lapsampler title="beans/far.lapsampler" {2-4,6}
+sampler far {
+  library {
+    import walks;
+  }
+  kernel {
+    rest : adapt(walks::heavy_walk());
+  }
+}
+```
+
+```sh
+laplace sample beans.laplace --data plant.json --sampler far.lapsampler \
+  --draws 50000 --thin 10 --seed 1
+```
+
+```
+summary: max R-hat 1.002 (speed); min ESS bulk 3027 (sigma), tail 5153 (sigma)
+```
+
+<Aside type="caution" title="Do not forget adapt( )">
+A kernel from a package, or one of your own, learns its settings in warmup **only inside `adapt(...)`**. Without it, the default values are used. For this model, `rest : walks::heavy_walk();` gave an R-hat of 2.27, so the result was useless.
+[Letting warmup set the tuning](/lapis/combine/adapt/) explains more.
+</Aside>
+
+You can use it like a built-in sampler: for one block, inside `seq` or `mix`, and with your own settings, for example `walks::heavy_walk(eps = 0.5)`.
+
+Two things do not work, because the kernel needs a sampler file: `--sampler walks::heavy_walk` on the command line, and `import walks` in a `.laplace` model.
+
+### What is in it?
+
+```sh
+laplace doc walks::heavy_walk
+```
+
+```
+walks::heavy_walk  (walks 0.1.0, kernels/heavy_walk.lapis)
+
+  A random walk that sometimes takes a very long step
+
+Tuning values (set as `name = value` after the kernel, e.g. in a .lapsampler):
+  real<lower=0> eps = 1   @adapt(step_size, target_accept = 0.234)
+      Size of a typical step (learned in warmup)
+  vector<lower=0>[dim] m = rep_vector(1, dim)   @adapt(metric)
+      Scale of each parameter (learned in warmup)
+
+Step: ends in propose(): a Metropolis-Hastings proposal; laplace-sample accepts or rejects it (one uniform).
+Adaptation: adapt(walks::heavy_walk) tunes eps and m in warmup, then freezes them.
+```
+
+`laplace doc walks` lists all kernels of the package, and `laplace sampler list` everything that your project can use, including the built-in ones.
+
+### Asking for an exact version
+
+```lapsampler
+library {
+  import walks@0.1.0;
+}
+```
+
+This is a check, as [in a `.laplace` file](/language/library-block/#asking-for-an-exact-version). It does not choose the version. It stops with an error if the project uses another one:
+
+```
+far.lapsampler:3:5: the `library { }` block imports `walks@0.2.0`, but laplace.lock pins `walks` at 0.1.0 -- change the dependency in laplace.toml and re-lock (`laplace add` / `laplace update`), or drop the `@0.2.0` to use the locked version
+```
+
+## Using only a function from a package
+
+If you write your own kernel and only want one function of another package, import the package in your `.lapis` file:
+
+```lapis title="beans/mine.lapis" {1-3,10}
+library {
+  import walks
+}
+
+kernel mine {
+  tuning {
+    real<lower=0> eps = 0.3 @adapt(step_size, target_accept = 0.234);
+  }
+  step {
+    propose(q + eps * walks::heavy_step(dim), 0);
+  }
+}
+```
+
+This only works for functions with `pub`. If the file belongs to a package itself, that package must have `walks` in its own `[dependencies]`: run `laplace add walks` in its folder.
+
+## Sharing it
+
+`laplace release` and `laplace publish` work as for [any other library](/libraries/publishing/). Both run the tests first.
+
+Write into the README **when your kernel is a good choice, and when not**. That is the most useful thing that you can tell your users. The ESS per gradient from the test is a good place to start.

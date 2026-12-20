@@ -62,6 +62,8 @@ In return, you get three new names:
 
 There is **one batch for each step**. If you call the function twice in the same step, both calls see the same observations. So you can compare two points fairly. The next step gets a new batch.
 
+The chain also **starts** on a batch. If your kernel has an `init { }` block, `log_density_grad_batch` works there too, and reads the batch of the start. So a kernel like this one never goes through all the data.
+
 ## Why there is no `propose`
 
 If you end such a kernel with `propose`, `check` refuses it:
@@ -116,6 +118,19 @@ rest : sgld(noise = 0.05);
 ```
 
 They work well for regression models. On neural networks, they sample the right posterior, but slowly: short runs give too little uncertainty where there is no data. See [the comparison](/lapis/advanced/examples/sgld/#the-built-in-sgld).
+
+## Models with many matrices
+
+Neural networks are the main use of such kernels, and they consist of matrix products. If you want to run several small networks at once, for example one for each group, the weights are a list of matrices:
+
+```lapis
+array[G] matrix[N, K] X;
+array[G] matrix[K, H] W;
+array[G] matrix[N, H] Z = batch_multiply(X, W);
+```
+
+`batch_multiply` multiplies the first with the first, the second with the second, and so on, all in one operation. This is much faster on a graphics card than a loop. If one of the two is a single matrix, it is used for all of them.
+There are also `batch_crossprod(A, B)` and `batch_transpose(A)`: see [Matrices](/reference/lapis/#matrices) in the reference. Stan does not have these functions.
 
 ## When is this useful?
 

@@ -1,0 +1,216 @@
+---
+title: "Model packages"
+description: "Sharing a model written in Lapis: creating, testing, documenting and using a model package."
+---
+
+import { Aside, FileTree } from '@astrojs/starlight/components';
+
+A [log density function](/lapis/laplace/function/) can be shared like any library. The package for it is called a **model package**. It holds
+only functions. The person who uses it declares the data and the parameters, and chooses the sampler.
+
+## Creating one
+
+```sh
+laplace new model growth_curve --package growth
+```
+
+```
+  created growth/README.md
+  created growth/laplace.toml
+  created growth/models/growth_curve.lapis
+  created growth/tests/growth_curve.test.toml
+test it with `laplace test` in the package directory
+```
+
+<FileTree>
+
+- growth/
+  - laplace.toml name, version, and the kind of package
+  - models/
+    - growth_curve.lapis the functions
+  - tests/
+    - growth_curve.test.toml the tests
+  - README.md
+
+</FileTree>
+
+In `laplace.toml`, two lines are special: `kind` says that this is a model package, and `laplace` that it needs Laplace 0.7 or newer.
+
+```toml title="growth/laplace.toml"
+name = "growth"
+version = "0.1.0"
+kind = "models"
+laplace = ">=0.7"
+```
+
+## Writing the functions
+
+We put the bean model into `models/growth_curve.lapis`:
+
+```lapis title="growth/models/growth_curve.lapis" {4,13}
+functions {
+  // @laplace
+  // @brief An S-shaped growth curve: the height on each day.
+  pub vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+
+  // @laplace
+  // @brief Plant heights around a logistic curve, with normal noise.
+  // @param day The days of the measurements.
+  // @param cm The measured heights.
+  // @return The log density, constants included.
+  pub real growth_curve(vector day, vector cm, real height, real midpoint,
+                        real speed, real sigma) {
+    return prior(height, midpoint, speed, sigma)
+         + normal_lpdf(cm | logistic(day, height, midpoint, speed), sigma);
+  }
+
+  real prior(real height, real midpoint, real speed, real sigma) {
+    return normal_lpdf(height | 50, 20)
+         + normal_lpdf(midpoint | 20, 10)
+         + normal_lpdf(speed | 0, 1)
+         + normal_lpdf(sigma | 0, 5);
+  }
+}
+```
+
+Two things are different from a file that you only use yourself:
+
+- **`pub`** marks the functions that others may use, exactly as [in a library](/language/visibility/). `prior` has no `pub`, so it stays private:
+  `growth_curve` can call it, but nobody outside the package can. This leaves you free to change it later.
+- **The comments** are the documentation. They work as [in a library](/language/doc-comments/).
+
+A package can have several files in `models/`. The file name is not part of the name of a function: it is `growth::growth_curve` and `growth::logistic`.
+
+## Testing it
+
+A test calls a function with fixed arguments, and compares the result with a value that was calculated **independently**: by hand, with SciPy, or with Stan. We calculated
+this one in Python with `math.log` and `math.exp`:
+
+```toml title="growth/tests/growth_curve.test.toml"
+[[case]]
+name = "three measurements"
+function = "growth_curve"
+expected = -25.640055460935635
+args = { day = [3.0, 20.0, 39.0], cm = [1.4, 25.0, 48.5], height = 48.0, midpoint = 18.0, speed = 0.25, sigma = 1.0 }
+
+[[case]]
+name = "a negative noise scale is outside the support"
+function = "growth_curve"
+expected = -inf
+args = { day = [3.0], cm = [1.4], height = 48.0, midpoint = 18.0, speed = 0.25, sigma = -1.0 }
+```
+
+- `args` gives every argument by name. A vector is a list of numbers, a matrix a list of rows.
+- `expected = -inf` tests that an impossible value is rejected.
+
+```sh
+cd growth
+laplace test
+```
+
+```
+testing growth 0.1.0: 2 cases from 1 file on the JAX backend (jax 0.12.0.1, cpu)
+  ok    tests/growth_curve.test.toml: three measurements -- value off by 5.5e-16, gradient off by 2.1e-8
+  ok    tests/growth_curve.test.toml: a negative noise scale is outside the support -- -inf, as expected
+coverage: every function of `growth` is reached by a case (3)
+2 passed, 0 failed
+```
+
+Where the value is a number, `laplace test` also checks the **gradient**: JAX's gradient must agree with one calculated from small steps in each argument. This catches
+functions that JAX cannot differentiate properly.
+
+A function counts as covered when a test calls it, or calls a function that calls it. To [publish](/libraries/publishing/) a package, every public function has to be covered, and
+every test has to pass.
+
+## Using it
+
+In the project, add the package as any other:
+
+```sh
+laplace add growth --path ../growth
+```
+
+```
+added growth@0.1.0 (path+../growth)
+```
+
+Then import it in the `.lapsampler` file, and name the function with the package:
+
+```lapsampler title="fit.lapsampler" {2-4,17}
+sampler fit {
+  library {
+    import growth;
+  }
+  target {
+    data {
+      int<lower=1> N;
+      vector[N] day;
+      vector[N] cm;
+    }
+    parameters {
+      real<lower=0> height;
+      real<lower=0> midpoint;
+      real<lower=0> speed;
+      real<lower=0> sigma;
+    }
+    log_density = growth::growth_curve(day, cm, height, midpoint, speed, sigma);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+With the same seed, this gave exactly the same draws as the same model in a local file.
+
+If you name a private function, you see which ones are public:
+
+```
+fit.lapsampler:17:5: `growth::prior` is private to package `growth` (it is not marked `pub`); its public functions are: growth_curve, logistic
+```
+
+### Looking up what it offers
+
+```sh
+laplace doc growth::growth_curve
+```
+
+```
+growth::growth_curve  (growth 0.1.0, models/growth_curve.lapis:13)
+
+  real growth_curve(vector day, vector cm, real height, real midpoint, real speed, real sigma)
+
+Plant heights around a logistic curve, with normal noise.
+
+Parameters:
+  day  The days of the measurements.
+  cm  The measured heights.
+
+Returns: The log density, constants included.
+
+Use it in a .lapsampler's target { }, passing data and parameter names:
+  log_density = growth::growth_curve(day, cm, height, midpoint, speed, sigma);
+```
+
+The last line is ready to be copied into your `target { }`.
+
+### Using only a part of it
+
+Often you do not want the whole model of somebody else, but one function from it. Then import the package in your own `.lapis` file, and
+[write the rest yourself](/lapis/laplace/function/#building-it-from-smaller-functions).
+
+## Building on other packages
+
+A model package can use other model packages and kernel packages. Add them in the folder of your package, with `laplace add`, and import them at the top of the `.lapis` file that needs them.
+The people who use your package do not have to do anything: Laplace fetches the others for them.
+
+Two limits:
+
+- A package with Stan functions cannot be used in a model package, because the functions are written in Stan.
+- A Stan model cannot import a model package, for the same reason the other way round.
+
+## Sharing it
+
+`laplace release` and `laplace publish` work as for [any other library](/libraries/publishing/).

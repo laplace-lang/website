@@ -6,7 +6,7 @@ description: "What each compiler error means and how to fix it."
 import { Aside } from '@astrojs/starlight/components';
 
 This page lists the messages you are most likely to meet, sorted by what you were doing, with what
-they mean and what to do. Every message on it is real output of `laplace 0.5.0`.
+they mean and what to do. Every message on it is real output of `laplace 0.7.0`.
 
 ## How to read a message
 
@@ -88,7 +88,7 @@ error: `my__x` contains `__`, which laplace reserves for generated names
 ```
 error: `@foo` is not a laplace construct
   --> garden.laplace:2:9
-  help: laplace reserves `@` words for its own constructs (`@use`, `@expand`, `@template`, `@macro`, `@wait`); Stan has no `@` syntax, so remove it or check the spelling
+  help: laplace reserves `@` words for its own constructs (`@use`, `@expand`, `@template`, `@macro`, `@wait`, `@lp`); Stan has no `@` syntax, so remove it or check the spelling
 ```
 
 ```
@@ -270,7 +270,7 @@ error: laplace.lock has path dependency: curves (path+../curves) -- a path depen
 checks your project. [From a folder](/reference/manifest/#from-a-folder).
 
 ```
-error: laplace.toml requires laplace >=9.0, but this is laplace 0.5.0
+error: laplace.toml requires laplace >=9.0, but this is laplace 0.7.0
   help: update the compiler with `laplace self-update` (it prints the right command if laplace came from a package manager)
 ```
 
@@ -283,9 +283,84 @@ Laplace does not check Stan code; Stan does, when the model is compiled. Its mes
 shows how to find the line in your own file. `laplace build --validate` runs Stan's checker right
 after building.
 
-## In kernels and samplers
+## In kernels, samplers and targets
 
 `laplace sampler check <file>` reports mistakes in `.lapis` and `.lapsampler` files, in the form
 `file:line:column: message`. [Finding mistakes](/lapis/write/language/#finding-mistakes) lists
-the common ones, and [the rules](/lapis/write/ending/#the-rules) explain the messages about
-`propose` and `move`.
+the common ones in a kernel, and [the rules](/lapis/write/ending/#the-rules) explain the messages
+about `propose` and `move`.
+
+### Names and packages
+
+```
+colours.lapis:3:5: `lp` is a built-in and cannot be redeclared
+```
+
+`lp`, `q`, `grad` and `dim` have a meaning in kernels, so they are taken everywhere in Lapis. Choose another name, for example `total`.
+
+```
+mine.lapis:10:23: `walks` has no function `heavy_stp`; its public functions are: heavy_step
+```
+
+```
+fit.lapsampler:17:5: `growth::prior` is private to package `growth` (it is not marked `pub`); its public functions are: growth_curve, logistic
+```
+
+A typing mistake, or a function without [`pub`](/lapis/laplace/packages/#writing-the-functions).
+
+```
+error: `walks` is a kernel package: its kernels are used from a .lapsampler's library { } block (`laplace sample model.laplace --sampler <file>.lapsampler`), not from a model
+  help: remove `import walks` from this file's library { } block
+```
+
+[Using a kernel from a package](/lapis/share/packages/#using-a-kernel-from-a-package).
+
+### In a target
+
+```
+beans.lapsampler:16:3: duplicate `target` block
+```
+
+[Can I have several targets?](/lapis/laplace/target/#can-i-have-several-targets)
+
+```
+beans.lapsampler:14:5: `height` is a real, but `beans` takes a vector as `cm`
+```
+
+The names in the `log_density` line are in the wrong order, or one is missing. [Reading the `log_density` line](/lapis/laplace/target/#reading-the-log_density-line).
+
+```
+beans.lapsampler:11:7: `corr_matrix` is a Stan type that a target does not have in this release: a target's types are int, real, vector, matrix and array[] of those, and for parameters simplex, ordered, positive_ordered and cholesky_factor_corr. help: declare the unconstrained values and transform them in the function (with the log Jacobian), or keep this model in Stan
+```
+
+[What is not there yet](/lapis/laplace/data/#what-is-not-there-yet) lists what to use instead.
+
+```
+error: beans.lapsampler has a `target { }`, which runs on the JAX backend only in this release (the CPU backend has no automatic differentiation). help: add --backend jax (JAX also runs on a CPU)
+```
+
+### While running
+
+```
+error: `nuts` has no setting `foo`; its settings are: step_size, target_accept, max_depth
+```
+
+[Changing the settings of a sampler](/lapis/use/run/#changing-the-settings-of-a-sampler).
+
+```
+error: --data: `cm` has 12 elements; it is declared with 13
+```
+
+[When something does not fit](/lapis/laplace/data/#when-something-does-not-fit).
+
+```
+error: the default sampler, nuts, does not run on the JAX backend yet. help: give --sampler rwm, mala, or a .lapis marked `: jax`
+```
+
+[Which samplers run on JAX](/backends/jax/#which-samplers-run-on-it).
+
+```
+warning: R-hat is above 1.01 for 5 of 5 quantities (worst: sigma, 1.660): the chains have not mixed, so do not use the draws yet. help: a longer warmup and more draws; if it stays high, look for separate modes or a parameterisation the sampler finds hard
+```
+
+Not a mistake in a file: the run finished, but the result cannot be trusted. [The summary](/lapis/use/run/#the-summary).

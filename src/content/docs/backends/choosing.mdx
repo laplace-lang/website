@@ -23,7 +23,7 @@ reason.
 | | Stan, NUTS | `laplace sample`, processor | `laplace sample --backend jax` |
 | --- | --- | --- | --- |
 | The model | `.laplace` or `.stan` | `.laplace` or `.stan` | a `target { }`, or a JAX function |
-| Stan's types (`simplex`, `cholesky_factor_corr`, ...) | yes | yes | not yet |
+| Stan's types (`simplex`, `cholesky_factor_corr`, ...) | yes | yes | [the most common ones](/lapis/laplace/data/#parameters) |
 | `generated quantities` | yes | yes | no |
 | NUTS | yes | yes | not yet |
 | Your own kernels | — | yes | if marked `: jax` |
@@ -60,7 +60,7 @@ compare against a long run, because short runs give too little uncertainty.
 
 - **Stan → another sampler:** nothing to change. Pass the same `.laplace` or `.stan` file to
   `laplace sample`.
-- **Stan → JAX:** write the model as a target, and run both once on the same data. The means and
+- **Stan → JAX:** [write the model as a target](/lapis/stan/translate/), and run both once on the same data. The means and
   standard deviations should agree within their random error. All the examples on
   [the target page](/backends/target/) were checked like this.
 - **Back:** the Stan model is never changed by any of this, so you can always return to it.

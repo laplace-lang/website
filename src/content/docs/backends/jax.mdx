@@ -24,7 +24,7 @@ repository. A separate environment keeps it apart from your other Python package
 ```sh
 python3 -m venv ~/.venvs/laplace-jax
 ~/.venvs/laplace-jax/bin/pip install \
-  "laplace-jax @ git+https://github.com/laplace-lang/laplace@v0.5.0#subdirectory=laplace-jax"
+  "laplace-jax @ git+https://github.com/laplace-lang/laplace@v0.7.0#subdirectory=laplace-jax"
 ```
 
 This also installs JAX for the processor. For an NVIDIA graphics card, add JAX's CUDA version:
@@ -52,9 +52,9 @@ JAX backend: 64 chains of `mala` on cpu (cpu) (jax 0.12.1)
 ## Three ways to give it a model
 
 **1. A `target`.** This is the main way. You write the model's log density as a function in
-Laplace's kernel language, and declare its data and parameters in the `.lapsampler` file.
+[Lapis](/lapis/write/language/), and declare its data and parameters in the `.lapsampler` file.
 JAX then calculates the gradient itself. [A model in Laplace's own language](/backends/target/)
-explains it.
+is a first example, and [The parts of a target](/lapis/laplace/target/) explains all of it.
 
 **2. A JAX function.** If you already have your model in JAX, give its file and function:
 
@@ -207,7 +207,7 @@ They are the same as on the processor, with the same columns, so everything on
 the chains ran:
 
 ```
-# laplace_backend = jax (jax 0.12.1, laplace-jax 0.5.0, cpu (cpu), float64)
+# laplace_backend = jax (jax 0.12.0.1, laplace-jax 0.7.0, cpu (cpu), float64)
 ```
 
 The same seed gives the same draws again, on the same kind of device with the same version

@@ -135,6 +135,21 @@ export default defineConfig({
 							],
 						},
 						{
+							label: 'Laplace on Lapis',
+							collapsed: true,
+							items: [
+								'lapis/laplace/target',
+								'lapis/laplace/data',
+								'lapis/laplace/function',
+								'lapis/laplace/packages',
+							],
+						},
+						{
+							label: 'Stan on Lapis',
+							collapsed: true,
+							items: ['lapis/stan/run', 'lapis/stan/translate'],
+						},
+						{
 							label: 'Write a kernel',
 							collapsed: true,
 							items: [
@@ -207,6 +222,11 @@ export default defineConfig({
 						'backends/choosing',
 					],
 				},
+				{
+					label: 'Laplace Tooling',
+					collapsed: true,
+					items: ['tooling', 'tooling/cmdlaplacer', 'tooling/python'],
+				},
 				{ label: 'Gallery', link: '/gallery/' },
 				{
 					label: 'Reference',
@@ -218,7 +238,6 @@ export default defineConfig({
 						'reference/grammar',
 						'reference/lapis',
 						'reference/errors',
-						'reference/design-decisions',
 					],
 				},
 			],

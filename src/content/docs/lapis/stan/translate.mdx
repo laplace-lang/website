@@ -1,0 +1,131 @@
+---
+title: "From Stan to a target"
+description: "When it is worth writing a Stan model again in Lapis, and how to do it, block by block."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A Stan model [runs as it is](/lapis/stan/run/) with every sampler. So you do not need this page, unless you want one of these two things:
+
+- to run the model on a **graphics card**, or with many chains at once, on the [JAX backend](/backends/jax/),
+- to read the data in [batches](/backends/batches/).
+
+Then the model has to be written as a [target](/lapis/laplace/target/). Laplace cannot do this for you: it never interprets Stan code. But most models can be translated by hand in a few minutes, because the words are the same.
+
+Before you start, check if it pays. [Choosing a backend](/backends/choosing/) shows for which models JAX is faster. For small models it is not.
+
+## Block by block
+
+| In Stan | In a target |
+| --- | --- |
+| `functions` | Into the `.lapis` file. Most functions can stay as they are. |
+| `data` | Into `data { }` of the sampler file, unchanged. |
+| `transformed data` | Calculate it in R or Python, and pass it as data. |
+| `parameters` | Into `parameters { }` of the sampler file. Most types [are there](/lapis/laplace/data/#parameters). |
+| `transformed parameters` | Normal variables in the function. They are not saved. |
+| `model` | The function. Each `~` becomes [one term of a sum](/lapis/laplace/function/#from-a--to-a-sum). |
+| `generated quantities` | Calculate it from the draws, in R or Python. |
+
+## An example
+
+The eight schools model in Stan:
+
+```stan title="schools.stan"
+data {
+  int<lower=1> J;
+  vector[J] y;
+  vector<lower=0>[J] se;
+}
+parameters {
+  real mu;
+  real<lower=0> tau;
+  vector<offset=mu, multiplier=tau>[J] theta;
+}
+model {
+  mu ~ normal(0, 10);
+  tau ~ normal(0, 10);
+  theta ~ normal(mu, tau);
+  y ~ normal(theta, se);
+}
+```
+
+**Step 1.** The `model` block becomes a function. Its arguments are everything that it uses: first the data, then the parameters.
+
+```lapis title="schools.lapis"
+functions {
+  real schools(vector y, vector se, real mu, real tau, vector theta) {
+    return normal_lpdf(mu | 0, 10)
+         + normal_lpdf(tau | 0, 10)
+         + normal_lpdf(theta | mu, tau)
+         + normal_lpdf(y | theta, se);
+  }
+}
+```
+
+The types of the arguments have no sizes and no limits: `vector`, not `vector<lower=0>[J]`. That is the same as for a function in Stan.
+
+**Step 2.** The other two blocks are copied into a sampler file, word for word:
+
+```lapsampler title="schools.lapsampler"
+sampler schools {
+  target {
+    data {
+      int<lower=1> J;
+      vector[J] y;
+      vector<lower=0>[J] se;
+    }
+    parameters {
+      real mu;
+      real<lower=0> tau;
+      vector<offset=mu, multiplier=tau>[J] theta;
+    }
+    log_density = ./schools.lapis::schools(y, se, mu, tau, theta);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+**Step 3.** Check it, then run both on the same data:
+
+```sh
+laplace sampler check schools.lapsampler
+laplace sample schools.stan --data schools.json --draws 2000 --seed 1 --output-dir stan
+laplace sample --sampler schools.lapsampler --backend jax --data schools.json \
+  --chains 8 --warmup 2000 --draws 10000 --seed 1 --output-dir target
+```
+
+**Step 4.** Compare them. This step is not optional: it is the only way to know that you did not forget a term.
+
+| | Stan, NUTS | Target, `mala` |
+| --- | --- | --- |
+| `mu` | 6.56 ± 4.15 | 6.54 ± 4.12 |
+| `tau` | 4.78 ± 3.64 | 4.73 ± 3.65 |
+| `theta.1` | 8.97 ± 6.81 | 8.95 ± 6.67 |
+| `theta.5` | 4.93 ± 5.58 | 4.95 ± 5.51 |
+
+They agree, within the random error of both runs. The column `lp__` does **not** agree, and is not supposed to: [it contains constants](/lapis/laplace/function/#the-number-itself) that Stan leaves out.
+
+## What to change on the way
+
+| In Stan | In Lapis |
+| --- | --- |
+| A variable named `lp`, `q`, `grad` or `dim` | Choose another name |
+| A name with two underscores, `my__x` | One underscore |
+| `row_vector`, `x'` for a vector | Use vectors, and `dot_product(x, y)` |
+| `X[n]` (one row of a matrix) | `row(X, n)`, which is a `vector` |
+| A loop over the observations | [Whole vectors](/lapis/laplace/function/#keeping-it-fast), if you want it to be fast |
+| `target += normal_lupdf(...)` | `normal_lpdf(...)` |
+| `bernoulli_logit_glm(X, alpha, beta)` | `bernoulli_logit_lpmf(y \| X * beta + rep_vector(alpha, rows(X)))` |
+| `y ~ normal(mu, sigma) T[0, ];` | Add the correction by hand: `normal_lpdf(y \| mu, sigma) - normal_lccdf(0 \| mu, sigma)`, for one `y` |
+
+## What cannot be translated yet
+
+Keep the model in Stan if it uses
+
+- differential equations (`ode_rk45` and its relatives), integrals or algebraic solvers,
+- [a type that targets do not have](/lapis/laplace/data/#what-is-not-there-yet), such as `cov_matrix`,
+- a function or a distribution that is not in [the list](/reference/lapis/#densities).
+
+You lose nothing: with Stan's gradients, every sampler except `sgld` and `sghmc` still works.

@@ -1,0 +1,471 @@
+---
+title: "Posterior quantities"
+description: "How to compute results from all the draws at once, inside the model file."
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Stan works one draw at a time. The `generated quantities` block, for example, runs once
+for every draw, and each time it sees only that one draw. But many questions are about
+**all** the draws together. How likely is something? Which of several options is best on
+average? Where does the posterior put 90% of its mass?
+
+In Stan, you answer those questions after sampling, in R or Python. The
+`posterior quantities` block lets you answer them in the model file itself, next to the
+model they belong to.
+
+`posterior quantities` does not exist in Stan, so this page takes it step by step. It is
+**experimental** in Laplace 0.6.0.
+
+## The problem
+
+We return to the bean plant from [Your first model](/start/first-model/). The plant needs
+a stake to grow along. The shop sells stakes of 47, 48, 49, 50 and 51 cm. A longer stake
+costs more: say, 1 per cm. But if the plant grows taller than its stake, it falls over,
+and that costs 20.
+
+Which stake should you buy? The model tells you how tall the plant will probably get.
+To choose, you compare the expected cost of each stake over **all** the draws of
+`height`. No single draw can tell you that.
+
+Without Laplace, the sampling happens in Stan, and the decision in a separate script.
+The model says one thing, the script another, and they have to be kept in step by hand.
+
+## The block
+
+Here is the model with the decision added. Everything above the last block is the same
+model as before, plus the five stake lengths in `data`:
+
+```laplace title="beans/beans.laplace" {9,28-55}
+library {
+  import curves
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+  vector[5] stake;
+}
+
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ normal(curves::logistic(day, height, midpoint, speed), sigma);
+}
+
+posterior quantities {
+  int S = size(height);
+
+  // How likely is it that the plant ends up taller than 49 cm?
+  int tall = 0;
+  for (s in 1:S) {
+    tall += height[s] > 49;
+  }
+  real p_tall = tall * 1.0 / S;
+
+  // A 90% interval for the final height.
+  array[2] real interval = quantile(to_vector(height), {0.05, 0.95});
+
+  // Which stake to buy: each costs its length in cm,
+  // and a plant that outgrows its stake costs 20 more.
+  vector[5] cost;
+  for (i in 1:5) {
+    int too_short = 0;
+    for (s in 1:S) {
+      too_short += height[s] > stake[i];
+    }
+    cost[i] = stake[i] + 20.0 * too_short / S;
+  }
+  real best_stake = stake[sort_indices_asc(cost)[1]];
+
+  // The final height in the draw the model liked best.
+  real height_at_best = height[sort_indices_desc(@lp)[1]];
+}
+```
+
+The block is written in ordinary Stan. What is new is what the names in it mean.
+
+### Every parameter holds all its draws
+
+In the `model` block, `height` is one number. In `posterior quantities`, `height` is
+**every draw of it**: an array with one entry per draw, from all chains together.
+
+So `height[s]` is the height in draw `s`, and `size(height)` is the number of draws. Here
+that is 4 chains of 1000 draws: `S` is 4000.
+
+The same goes for transformed parameters and generated quantities: inside this block,
+each one is an array over the draws. The table at the end of this page lists the exact
+types.
+
+### Data stays as it is
+
+`stake` is data. Data does not change from draw to draw, so in the block it is exactly
+what it was in the model: a vector of five numbers. The same is true for transformed data.
+
+### `@lp` is the log density
+
+`@lp` is the log density of each draw: the column Stan calls `lp__`. It is an array over
+the draws, like a parameter. The last line uses it to find the draw with the highest
+value.
+
+You can use `@lp` only in this block. Everywhere else there is no such value yet.
+
+<Aside type="note">
+As with `@use` and `@expand`, the `@` sign means that Laplace does something here:
+it fills `@lp` in from the results of the sampling.
+</Aside>
+
+### Every variable is a result
+
+Every variable declared at the top level of the block is a result: `S`, `tall`,
+`p_tall`, `interval`, `cost`, `best_stake` and `height_at_best`. Variables declared
+inside a loop, like `too_short`, are not.
+
+### The parts, piece by piece
+
+| Part | Meaning |
+| --- | --- |
+| `posterior quantities { }` | Runs **once**, after sampling, over all the draws. |
+| `height` (a parameter) | All draws of `height`: `height[s]` is draw `s`. |
+| `size(height)` | The number of draws. |
+| `stake` (data) | The data, unchanged. |
+| `@lp` | The log density of each draw (`lp__`). |
+| A top-level variable | One of the results. |
+
+The block must be the **last** block in the file, and there can only be one. It has no
+options in its header: you choose which draws it sees when you run it.
+
+## Build it
+
+```sh
+laplace build beans.laplace
+```
+
+```
+wrote build/beans.stan (33 lines, 1 dependency)
+wrote build/beans.posterior.stan (50 lines, stage 2: posterior quantities over 2 variables)
+wrote build/beans.posterior.json
+```
+
+This time Laplace writes three files:
+
+- `beans.stan` is the model **without** the block. Sample it as you always do. Laplace
+  calls it stage 1.
+- `beans.posterior.stan` is the block, as a second Stan program. Laplace calls it stage 2.
+- `beans.posterior.json` describes stage 2 to the tools that run it.
+
+"Over 2 variables" means that the block uses two things from the sampling: `height` and
+`@lp`. Stage 2 receives them as data. Here is its `data` block:
+
+```stan title="build/beans.posterior.stan"
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+  vector[5] stake;
+  // stage 1's draws
+  int<lower=1> laplace__draws;
+  array[laplace__draws] real laplace__lp;
+  array[laplace__draws] real height;
+}
+```
+
+The first four lines are the model's own data. Below them come the draws: `height` is
+now an array with one entry per draw, and `@lp` became `laplace__lp`. The block itself
+follows as a `generated quantities` block, unchanged, so Stan runs it exactly once.
+
+This is a normal Stan program. You can open it, read it, and run it with any Stan
+interface.
+
+## Run it
+
+First sample stage 1, as for any model. Then give its draws to stage 2. Laplace does the
+second step for you with `laplace posterior`, which reads the CSV files Stan wrote and
+runs stage 2 with CmdStan.
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+The R package [cmdlaplacer](https://github.com/laplace-lang/cmdlaplacer) has a function
+for it:
+
+```r title="beans/run.R"
+library(cmdstanr)
+library(cmdlaplacer)
+
+plant <- list(
+  N = 13,
+  day = c(3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39),
+  cm = c(1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5),
+  stake = c(47, 48, 49, 50, 51)
+)
+
+model <- laplace_model("beans.laplace")
+fit <- model$sample(data = plant, seed = 1)
+
+pq <- laplace_posterior(fit, model, data = plant)
+str(pq, give.attr = FALSE)
+```
+
+```
+List of 7
+ $ S             : int 4000
+ $ tall          : int 473
+ $ p_tall        : num 0.118
+ $ interval      : num [1:2] 47.3 49.3
+ $ cost          : num [1:5] 66.6 61.6 51.4 50.2 51
+ $ best_stake    : int 50
+ $ height_at_best: num 48.3
+```
+
+`laplace_model()` builds the model and loads stage 1. `laplace_posterior()` runs stage 2
+over the fit and returns the results as a list.
+
+</TabItem>
+<TabItem label="Python">
+
+Run `laplace posterior` on the CSV files CmdStanPy wrote:
+
+```python title="beans/run.py"
+import json
+import subprocess
+from cmdstanpy import CmdStanModel
+
+plant = {
+    "N": 13,
+    "day": [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39],
+    "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5],
+    "stake": [47, 48, 49, 50, 51],
+}
+with open("plant.json", "w") as f:
+    json.dump(plant, f)
+
+model = CmdStanModel(stan_file="build/beans.stan")
+fit = model.sample(data="plant.json", seed=1, output_dir="output")
+
+subprocess.run(
+    ["laplace", "posterior", "build/beans.posterior.json",
+     "--csv", *fit.csv_files, "--data", "plant.json"],
+    check=True,
+)
+with open("output/beans-posterior.json") as f:
+    pq = json.load(f)
+
+for name in ["p_tall", "interval", "cost", "best_stake", "height_at_best"]:
+    print(name, pq[name])
+```
+
+```
+p_tall 0.11825
+interval [47.2773571, 49.34696575]
+cost [66.58500000000001, 61.57, 51.365, 50.22, 51.02]
+best_stake 50
+height_at_best 48.311869
+```
+
+The data goes to stage 2 as well, so it has to be in a file: `laplace posterior` reads
+it from `plant.json`.
+
+</TabItem>
+<TabItem label="Command line">
+
+Any Stan interface that writes CmdStan CSV files will do. With the CSV files in
+`output/`:
+
+```sh
+laplace posterior build/beans.posterior.json --csv output/*.csv --data plant.json
+```
+
+```
+wrote output/beans-posterior.json (7 quantities over 4000 draws)
+```
+
+</TabItem>
+</Tabs>
+
+The first time, CmdStan needs a minute to prepare stage 2. After that it is quick.
+
+R and Python give the same numbers here, because they ran the same CmdStan with the same
+seed.
+
+### Reading the results
+
+The answer to the question we started with: the 50 cm stake has the lowest expected
+cost, 50.22. The 49 cm stake is cheaper to buy, but the plant outgrows it in about 12% of
+the draws (`p_tall`), and those falls make it more expensive on average.
+
+The results file is plain JSON:
+
+```json title="output/beans-posterior.json"
+{
+  "S": 4000,
+  "tall": 473,
+  "p_tall": 0.11825,
+  "interval": [47.2773571,49.34696575],
+  "cost": [66.58500000000001,61.57,51.365,50.22,51.02],
+  "best_stake": 50,
+  "height_at_best": 48.311869,
+  "_provenance": {
+    "laplace": "0.6.0",
+    "source": "beans.laplace",
+    "stage2": "build/beans.posterior.stan",
+    "stage2_sha256": "238495e12ddcecb29dcffc40fb5695f5a9b2a5bc76917686d19a1bf59592fd32",
+    "draw_files": ["output/beans-20261219143049_1.csv", "output/beans-20261219143049_2.csv", "output/beans-20261219143049_3.csv", "output/beans-20261219143049_4.csv"],
+    "draws": 4000,
+    "thin": 1,
+    "seed": 1,
+    "runner": "CmdStan (cmdstan-2.39.0)"
+  }
+}
+```
+
+Numbers are written as they are, to full precision: `66.58500000000001` is how the
+computer added up `66.585`. A matrix is written as a list of its rows.
+
+`_provenance` records where the results came from: which program ran, on which draw
+files, with how many draws and which seed. If you keep a results file, you can always
+tell which model and which run it belongs to. In R, it is in `attr(pq, "provenance")`.
+
+### Options
+
+| Option | Meaning |
+| --- | --- |
+| `--csv` | Stage 1's CSV files, one per chain. The draws of all chains are put together in the order you give. |
+| `--data` | The model's data, the same as for stage 1. |
+| `--thin k` | Use only every `k`-th draw of each chain. |
+| `--seed` | A seed for random numbers (`_rng` functions) in the block. Without it, the seed of the first CSV file is used. |
+| `-o` | Where to write the results. Without it, next to the first CSV file. |
+
+In R, `laplace_posterior()` takes the same options as arguments (`thin`, `seed`).
+
+## With a Laplace sampler
+
+If you sample with [Laplace's own samplers](/lapis/why/) (`laplace sample`, or `laplace_sample()`
+in R), there is no second step. The block runs by itself when sampling has finished:
+
+```sh
+laplace sample beans.laplace --data plant.json --seed 1 --output-dir samples
+```
+
+After the usual messages about sampling, it ends with:
+
+```
+Running the posterior quantities block over 4 draw files
+wrote samples/beans-posterior.json
+```
+
+In R, the results are in `attr(fit, "posterior_quantities")`.
+
+These numbers are a little different from the ones above (`p_tall` is 0.1235 instead of
+0.11825), because a different sampler made different draws. The block itself is the same.
+
+## From a library
+
+A calculation over the draws is often the same from model to model. Like any other code,
+it can go in a library. [Templates](/language/templates/) can have a
+`posterior quantities` piece, and [macros](/language/macros/) can be written for the
+block. This macro in the `curves` library computes how often a variable is above a
+limit:
+
+```laplacelib title="curves/curves.laplacelib"
+// @brief The share of draws in which each variable is above `limit`.
+pub @macro chance_above(each $name: ident, $limit: expr) : stmt in posterior quantities {
+  int ${name}_count = 0;
+  for (s in 1:size($name)) {
+    ${name}_count += $name[s] > $limit;
+  }
+  real ${name}_above = ${name}_count * 1.0 / size($name);
+}
+```
+
+`in posterior quantities` says where the macro may be used. Inside the macro, `$name` is
+an array over the draws, as everywhere else in the block. A model uses it with
+`@expand`:
+
+```laplace title="beans/beans.laplace"
+posterior quantities {
+  @expand curves::chance_above([midpoint], 18);
+}
+```
+
+The `posterior quantities` block of stage 2 then contains:
+
+```stan title="build/beans.posterior.stan"
+generated quantities {
+  // begin @expand curves::chance_above -- beans.laplace:28
+  int midpoint_count = 0;
+  for (s in 1:size(midpoint)) {
+    midpoint_count += midpoint[s] > 18;
+  }
+  real midpoint_above = midpoint_count * 1.0 / size(midpoint);
+  // end @expand curves::chance_above
+}
+```
+
+In a library, `@lp` may only appear where it is sure to end up in this block: in a
+template's `posterior quantities` piece, or in a macro that can be used **only** there.
+
+<Aside type="note">
+A library whose templates or macros use the block needs Laplace 0.6.0 or newer.
+`laplace release` writes that into the library's `laplace.toml` for you, so an older
+compiler gives a clear message instead of failing on the block.
+</Aside>
+
+## Types over the draws
+
+In the block, a variable from the model gets one more dimension in front: the draw.
+Constraints are dropped, because the draws already satisfy them, and constrained types
+become the plain type they are stored as.
+
+| In the model | In `posterior quantities` |
+| --- | --- |
+| `real x;` | `array[S] real x;` |
+| `vector[K] x;` | `array[S] vector[K] x;` |
+| `simplex[K] x;`, `ordered[K] x;`, … | `array[S] vector[K] x;` |
+| `matrix[M, K] x;` | `array[S] matrix[M, K] x;` |
+| `cov_matrix[K] x;`, `cholesky_factor_corr[K] x;`, … | `array[S] matrix[K, K] x;` |
+| `array[J] real x;` | `array[S, J] real x;` |
+| `int x;` (generated quantities) | `array[S] int x;` |
+
+Here `S` is the number of draws. So for `vector[K] theta`, `theta[s]` is the vector in
+draw `s`, and `theta[s, k]` is its `k`-th element.
+
+Complex numbers and tuples are not supported yet.
+
+## Rules and messages
+
+The block must be last:
+
+```
+error: `posterior quantities` must be the last block, but `generated quantities` comes after it
+  --> beans.laplace:57:1
+  help: move the `posterior quantities` block to the end of the file
+```
+
+`@lp` only exists in the block:
+
+```
+error: `@lp` can only be used inside the `posterior quantities` block
+  --> beans.laplace:24:12
+  help: `@lp` is the log density (`lp__`) of every draw, which only exists once sampling is done; in `generated quantities` there is no such value, and in `model` it is `target()`
+```
+
+<Aside type="caution">
+A common slip is to write `height > 49` as you would in the model. In this block `height`
+is an array of draws, not one number, so Stan rejects it. Loop over the draws, as in
+the example above.
+</Aside>
+
+A model without the block compiles exactly as before: no stage 2, and the same
+`.stan` file, byte for byte.

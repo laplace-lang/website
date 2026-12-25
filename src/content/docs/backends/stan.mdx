@@ -3,6 +3,165 @@ title: "Stan / NUTS"
 description: "The default way to run a Laplace model."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["Building and running with CmdStan", "cmdstanr and cmdlaplacer"]} />
+A `.laplace` file is never run directly. `laplace build` turns it into an ordinary `.stan`
+file, and from there on, Stan does the work. So everything that runs Stan models also runs
+Laplace models: CmdStan, `cmdstanr`, CmdStanPy, and the rest.
+
+This is the default, and for most models the best choice. Stan's NUTS sampler is exact,
+well tested, and needs no tuning by hand.
+
+The examples on this page use the bean model from [Your first model](/start/first-model/),
+with its measurements saved in `plant.json`.
+
+## The two steps
+
+Every route on this page does the same two things:
+
+1. **Build.** Laplace writes `build/beans.stan`, with the functions of every library copied
+   in.
+
+   ```sh
+   laplace build beans.laplace
+   ```
+
+   ```
+   wrote build/beans.stan (31 lines, 1 dependency)
+   ```
+
+2. **Run.** Stan compiles `build/beans.stan` and samples from it. Laplace is not involved
+   any more.
+
+Build again whenever the model changes, or a library does (after `laplace update`, for
+example). Stan notices that the `.stan` file changed, and compiles it again.
+
+## From R
+
+The package [`cmdlaplacer`](/start/installation/#use-laplace-from-r) does both steps in
+one:
+
+```r
+library(cmdlaplacer)
+
+plant <- jsonlite::read_json("plant.json", simplifyVector = TRUE)
+model <- laplace_model("beans.laplace")
+fit <- model$sample(data = plant, seed = 1)
+```
+
+`laplace_model()` runs `laplace build` in the folder of the `.laplace` file, so it finds that
+project's `laplace.lock` wherever you start R. It returns an ordinary `cmdstanr` model.
+
+- `laplace_model("beans.laplace", stan_only = TRUE)` only builds, and returns the path of
+  the `.stan` file.
+- Other arguments go to `cmdstanr::cmdstan_model()`, for example
+  `cpp_options = list(stan_threads = TRUE)`.
+
+Without `cmdlaplacer`, build first and use `cmdstanr` as usual:
+
+```r
+model <- cmdstanr::cmdstan_model("build/beans.stan")
+```
+
+## From Python
+
+There is no extra package. Build, then open the `.stan` file with CmdStanPy:
+
+```python
+from cmdstanpy import CmdStanModel
+
+model = CmdStanModel(stan_file="build/beans.stan")
+fit = model.sample(data="plant.json", seed=1)
+```
+
+## From the command line
+
+With CmdStan alone, compile the model from CmdStan's folder, then run the program it
+makes. Change the version number to the one you have:
+
+```sh
+cd ~/.cmdstan/cmdstan-2.39.0
+make ~/garden/beans/build/beans
+cd ~/garden/beans
+./build/beans sample data file=plant.json output file=build/out.csv
+~/.cmdstan/cmdstan-2.39.0/bin/stansummary build/out.csv
+```
+
+```
+                Mean     MCSE   StdDev    MAD     5%   50%   95%  ESS_bulk  ESS_tail  ESS_bulk/s  R_hat
+...
+height            48  2.7e-02     0.59   0.59     47    48    49       491       564       22334    1.0
+midpoint          18  1.1e-02     0.24   0.22     18    18    18       479       488       21784   1.00
+speed           0.25  4.8e-04    0.012  0.011   0.23  0.25  0.27       610       658       27733    1.0
+sigma           1.00  1.0e-02     0.25   0.24   0.67  0.96   1.5       603       692       27390   1.00
+```
+
+## Libraries in separate files
+
+With `--split-functions`, each library goes into a file of its own, and the model only
+includes it (see [Keeping the libraries in separate files](/language/generated-stan/#keeping-the-libraries-in-separate-files)):
+
+```sh
+laplace build beans.laplace --split-functions
+```
+
+```
+wrote build/beans.stan (25 lines, 1 dependency)
+wrote build/curves.stanfunctions (curves)
+note: keep the .stanfunctions files next to build/beans.stan and compile with the include path set to that directory -- `stanc --include-paths=build`, or `cmdstan_model(..., include_paths = "build")` in cmdstanr
+```
+
+Stan then has to be told where these files are:
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+```r
+model <- laplace_model("beans.laplace", split_functions = TRUE)
+```
+
+`cmdlaplacer` sets the include path for you.
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+model = CmdStanModel(
+    stan_file="build/beans.stan",
+    stanc_options={"include-paths": ["build"]},
+)
+```
+
+</TabItem>
+<TabItem label="Command line">
+
+```sh
+cd ~/.cmdstan/cmdstan-2.39.0
+make STANCFLAGS=--include-paths=$HOME/garden/beans/build ~/garden/beans/build/beans
+```
+
+</TabItem>
+</Tabs>
+
+## When Stan reports an error
+
+Stan's messages name lines of `build/beans.stan`, not of your `.laplace` file.
+`laplace build --validate` checks the model with Stan's compiler right away, and also names
+the line in your own file. [When Stan reports an error](/language/generated-stan/#when-stan-reports-an-error)
+explains how to read both.
+
+## With a different sampler
+
+The same model can also be sampled by `laplace sample`, with NUTS or with
+[another sampler](/lapis/why/). It runs on your processor and takes the gradients from
+Stan, so a Stan model works with every sampler, without changes:
+
+```sh
+laplace sample beans.laplace --data plant.json --sampler mala
+```
+
+<Aside type="note">
+This is a different program from CmdStan, with its own NUTS. For a plain NUTS run, CmdStan
+is the better tested choice. Use `laplace sample` when you want another sampler.
+[Running Stan models](/lapis/stan/run/) explains how it works.
+</Aside>

@@ -1,0 +1,177 @@
+---
+title: "A few important directions: Lanczos"
+description: "Using the curvature of a large model without calculating the whole Hessian."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The page about [curvature](/lapis/advanced/curvature/) shows how useful the Hessian is. But for 100 parameters, it needs about 200 gradients, and for 1,000 parameters 2,000. This is too expensive.
+
+Often, we do not need all of it. In many models, the posterior is extremely narrow in **a few directions**, where the data says a lot, and unremarkable in all others. If we find these few directions, we know the important part.
+
+There is an old and very clever method for this, the **Lanczos algorithm**.
+
+## The idea
+
+The trick is to never ask for the whole matrix $H$, but only for **products** $H v$. A product tells you how the gradient changes if you go a little in the direction $v$. It costs about 2 gradients, no matter how many parameters there are.
+
+The method works like this:
+
+1. Start with some direction $v$.
+2. Calculate $H v$. The result points more towards the directions with strong curvature.
+3. Remove everything that we already know. What is left is the next direction.
+4. Repeat this `k` times, for example 8 times.
+
+After that, we have `k` directions, and know how the Hessian acts on them. The strongest curvatures are found first. In all other directions, we use the normal metric from warmup.
+
+## The code
+
+```lapis title="few_directions.lapis"
+kernel few_directions {
+  functions {
+    // a covariance matrix for the steps, from k products with the Hessian
+    matrix shape(vector x, vector g, vector s, int k) {
+      int d = rows(x);
+      matrix[d, k] Q = rep_matrix(0, d, k);
+      matrix[k, k] T = identity_matrix(k);
+      vector[d] v = s .* g / norm2(s .* g);
+
+      for (j in 1:k) {
+        // the curvature in the direction v
+        (real lp_x, vector[d] hv) = hessian_vector(x, s .* v);
+        vector[d] w = -s .* hv;
+        if (!(norm2(w) < 10^100)) {
+          break;
+        }
+        Q = set_col(Q, j, v);
+        T[j, j] = dot_product(w, v);
+        real before = norm2(w);
+
+        // the next direction: what is left of w
+        for (round in 1:2) {
+          for (i in 1:j) {
+            w -= dot_product(w, col(Q, i)) * col(Q, i);
+          }
+        }
+        real size = norm2(w);
+        if (j == k || size <= 0.000001 * before) {
+          break;
+        }
+        T[j, j + 1] = size;
+        T[j + 1, j] = size;
+        v = w / size;
+      }
+
+      // the curvatures, and the directions that belong to them
+      (matrix[k, k] U, vector[k] lambda) = eigendecompose_sym(T);
+      vector[k] curv = fmin(fmax(abs(lambda), 1), 1000000);
+      matrix[d, k] V = Q * U;
+      matrix[d, d] S = identity_matrix(d) - tcrossprod(V * diag_matrix(sqrt(1 - 1 ./ curv)));
+      return quad_form_diag(S, s);
+    }
+  }
+  tuning {
+    real<lower=0> eps = 0.8 @adapt(step_size, target_accept = 0.574);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    int<lower=1> k = 8;
+  }
+  step {
+    vector[dim] s = sqrt(m);
+
+    // 1. a step in the shape that the hill has here
+    matrix[dim, dim] S0 = shape(q, grad, s, k);
+    vector[dim] center = q + 0.5 * eps^2 * (S0 * grad);
+    vector[dim] q_new = multi_normal_rng(center, eps^2 * S0);
+
+    // 2. the way back, in the shape that it has there
+    (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+    real c = negative_infinity();
+    if (!is_inf(lp_new)) {
+      matrix[dim, dim] S1 = shape(q_new, grad_new, s, k);
+      if (!is_nan(sum(S1))) {
+        vector[dim] center_back = q_new + 0.5 * eps^2 * (S1 * grad_new);
+        real there = multi_normal_lpdf(q_new | center, eps^2 * S0);
+        real back = multi_normal_lpdf(q | center_back, eps^2 * S1);
+        c = back - there;
+      }
+    }
+    propose(q_new, c);
+  }
+}
+```
+
+The `step` is the same as in [`curved`](/lapis/advanced/curvature/#a-kernel-that-follows-the-shape): a step uphill with noise in the shape `S0`, and a correction that compares it with the way back in the shape `S1`. Only the function `shape` is new.
+
+### The function `shape`, piece by piece
+
+**The scale `s`.** It contains the standard deviation of each parameter, from warmup. We look at the model as if all parameters were divided by `s`. Then a curvature of 1 means: "as wide as the metric says". Only larger values are interesting.
+
+**The start.** `v` is the direction of the gradient, with length 1. It must not be a random direction. The way back has to be calculated in the same way, so the result may depend only on the position `x`.
+
+**The loop.** In each round:
+
+- `hessian_vector(x, s .* v)` gives the product. We want the curvature to be positive at a peak, so we take it with a minus.
+- `dot_product(w, v)` is the curvature in the direction `v`.
+- The inner loop removes the parts of `w` that point in known directions. In theory, once is enough. But a computer rounds each number, and these small errors grow quickly. So we do it twice.
+- `size` is the length of what is left. If it is almost 0, there is nothing more to find, and we stop.
+
+**The small matrix `T`.** It contains everything that we have learned, in a matrix of only `k` times `k`. `eigendecompose_sym(T)` splits it into curvatures (`lambda`) and directions (`U`). `V = Q * U` translates the directions back to the original parameters.
+
+**The result.** In the directions `V`, the variance is `1 / curv`. In all others, it stays 1. This gives
+
+$$
+S = I - \sum_{i=1}^{k} \left(1 - \frac{1}{c_i}\right) v_i v_i^\top .
+$$
+
+In the direction $v_i$, this is $1 - (1 - 1/c_i) = 1/c_i$, as we wanted. Finally, `quad_form_diag(S, s)` puts the scales back.
+
+`fmax(abs(lambda), 1)` makes sure that a step is never **longer** than the metric allows, only shorter. `fmin(..., 1000000)` protects us from extreme values far away from the center.
+
+**`c = negative_infinity()`.** We start with "reject", and only calculate a correction if the new point is possible, and its shape could be calculated.
+
+## Why this gives the right answer
+
+$S$ depends only on the position. So for each point, there is a fixed distribution of the next step, and we compare the density of the way there with the way back. This is the Metropolis–Hastings rule.
+
+It does not matter if we find the directions exactly, or miss one of them. Then $S$ is a less suitable shape, and more steps are rejected. But the result stays correct. $\square$
+
+### Why does Lanczos find the strongest curvatures first?
+
+After $k$ rounds, we have explored all combinations of the vectors $v, Hv, H^2 v, \dots, H^{k-1} v$. Write $v$ as a sum of the true directions of $H$, with the curvatures $\lambda_i$. Each multiplication with $H$ makes the part $i$ larger by the factor $\lambda_i$. So the strongest directions grow the fastest, and soon dominate. Lanczos finds the best
+combination of all these vectors, which is why so few rounds are enough.
+
+## How good is it?
+
+Our test has 100 parameters. In 4 directions, the posterior is very narrow (more than 50 times narrower than in the others):
+
+| | R-hat | ESS | Draws | Gradients | Products $H v$ |
+| --- | --- | --- | --- | --- | --- |
+| `mala` | 3.33 | 4 | 80,000 | 80,000 | |
+| `few_directions` | 1.00 | 1,664 | 80,000 | 80,000 | 1,280,000 |
+| NUTS | 1.00 | 8,498 | 8,000 | 2,040,000 | |
+
+`mala` cannot do anything with this model. With the few directions, it works. And it is much cheaper than with the whole Hessian: 16 products for each step, instead of a matrix that needs 200 gradients.
+
+But compare the total cost. A product costs about 2 gradients, so `few_directions` used about as much as 2.6 million gradients, and NUTS 2 million. For this, NUTS has 5 times as many effective draws. So for this model, NUTS is still the better choice.
+
+On the [funnel](/lapis/advanced/curvature/#why-this-can-help), it is different. There, 2.4% of the draws are in the narrow part, very close to the correct 2.28%. NUTS gets only 0.8%. The advantage comes from the fact that the shape is calculated **new at each place**.
+
+## When to use it
+
+- **The curvature changes from place to place**, so that NUTS has difficulties, **and** there are too many parameters for the whole Hessian. So roughly between 20 and a few hundred.
+- **The data determines only a few combinations of the parameters**, as in many problems from geophysics and engineering.
+
+For larger models, this version is not ideal, because it builds the matrix $S$ with $d \times d$ numbers. The version in [laplace-nexus](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/lanczos_stochastic_newton_mala.lapkernel) avoids this, and only works with the `k` directions. It is longer, but the idea is the same.
+
+## A little history
+
+Cornelius Lanczos was a Hungarian mathematician and physicist. For a time, he was an assistant of Albert Einstein. He published his method in 1950, when he worked at a research institute in the United States that had some of the first computers.
+
+At first, it was seen as a failure. The rounding errors destroyed the right angles between the directions, and the results became wrong. Only 20 years later did Christopher Paige understand exactly what happens, and the method came back. Today, it is one of the most important algorithms in scientific computing. The doubled loop in our code is a simple protection against exactly this old problem.
+
+In 2012, James Martin, Lucas Wilcox, Carsten Burstedde and Omar Ghattas used the idea for sampling. They wanted to find out what the inside of the earth looks like from the waves of earthquakes. Such models have a huge number of parameters, but the measurements say something about only a few combinations of them.
+
+## Further reading
+
+- J. Martin, L. C. Wilcox, C. Burstedde and O. Ghattas (2012). *A Stochastic Newton MCMC Method for Large-Scale Statistical Inverse Problems with Application to Seismic Inversion.* SIAM Journal on Scientific Computing 34(3).
+- C. Lanczos (1950). *An Iteration Method for the Solution of the Eigenvalue Problem of Linear Differential and Integral Operators.* Journal of Research of the National Bureau of Standards 45.

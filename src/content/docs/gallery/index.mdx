@@ -1,0 +1,39 @@
+---
+title: Gallery
+description: Ambitious models built with Laplace, explained by the people who made them.
+template: splash
+prev: false
+next: false
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import GalleryList from '../../../components/GalleryList.astro';
+
+Ambitious models built with Laplace, explained by the people who made them. These
+are projects that plain Stan cannot run, or that would be very hard to write and
+maintain in it.
+
+<GalleryList />
+
+## Show us what you built
+
+Have you made something with Laplace that you are proud of? We would love to
+include it here. Your project gets its own page, with:
+
+- **Your name on it**, and links to you and to your code.
+- **Your explanation**, in your own words: the problem, the model, and what you
+  found.
+- **Room for the details**: code, plots and maths.
+
+A good gallery project:
+
+- solves a real or interesting problem;
+- does something that plain Stan cannot do, or makes something difficult much
+  simpler, and says which of the two it is;
+- has public code that others can run.
+
+It does not have to be finished research, and you do not need to be an expert.
+
+<LinkButton href="https://github.com/laplace-lang/website/issues/new?template=gallery.yml" icon="right-arrow">
+Submit a project
+</LinkButton>

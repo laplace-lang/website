@@ -1,0 +1,141 @@
+---
+title: "Persistent momentum"
+description: "HMC with short paths, which remembers where it was going."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+[HMC](/lapis/write/leapfrog/) gives the chain a push, follows a long path, and then **forgets** the push. In the next step, it gets a new one, in a completely different direction.
+
+What if it did not forget? Then the paths could be very short, even with a single leapfrog step. The chain would still travel far, because the next path continues in almost the same direction.
+
+This is called **generalized HMC**, or HMC with partial refreshment.
+
+## The idea
+
+In each step:
+
+1. Keep most of the old momentum, and mix in a little that is new.
+2. Follow a short path.
+3. If it is accepted, keep the momentum. If not, stay and **turn around**.
+
+The third rule is the same as in the [guided walk](/lapis/advanced/memory/#a-first-example-keep-going).
+
+A setting `keep`, between 0 and 1, says how much is kept. With 0, everything is forgotten, and we have normal HMC. With 0.99, the chain keeps its direction for a long time.
+
+## The code
+
+```lapis title="persistent_hmc.lapis"
+kernel persistent_hmc {
+  tuning {
+    real<lower=0> eps = 0.5 @adapt(step_size, target_accept = 0.95);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    int<lower=1> steps = 1;
+    real<lower=0, upper=1> keep = 0.9;
+  }
+  state {
+    vector[dim] p = std_normal_rng(dim) ./ sqrt(m);
+  }
+  step {
+    // 1. keep most of the old momentum, and mix in a little new
+    vector[dim] fresh = std_normal_rng(dim) ./ sqrt(m);
+    vector[dim] p0 = keep * p + sqrt(1 - keep^2) * fresh;
+
+    // 2. follow a short path
+    (vector[dim] q_new, vector[dim] p_new, real lp_new, vector[dim] grad_new)
+      = leapfrog(q, p0, eps, steps, m);
+
+    // 3. accept or reject
+    real energy = -lp + 0.5 * sum(m .* square(p0));
+    real energy_new = -lp_new + 0.5 * sum(m .* square(p_new));
+    real a = fmin(1, exp(energy - energy_new));
+    stat("accept", a);
+
+    if (uniform_rng(0, 1) < a) {
+      p = p_new;
+      move(q_new);
+    } else {
+      p = -p0;
+      move(q);
+    }
+  }
+}
+```
+
+### Piece by piece
+
+**`state`.** The momentum `p` belongs to the memory. It starts as a random one, with the right size for the metric `m`.
+
+**1. Mixing.** The formula with the square root looks strange. Why not `keep * p + (1 - keep) * fresh`? Because the size would change. If $p$ and $z$ are independent, and both have the variance $v$, then
+
+$$
+\operatorname{Var}\!\big(\kappa\, p + \sqrt{1 - \kappa^2}\; z\big) = \kappa^2 v + (1 - \kappa^2)\, v = v .
+$$
+
+So after mixing, the momentum has exactly the same distribution as before.
+
+**2. The path.** As in HMC, but with only one step.
+
+**3. Accept or reject.** The energy is the same as [there](/lapis/write/leapfrog/#the-idea). But we have to decide ourselves, and cannot use `propose`, because we need to know what happened: the memory changes in a different way in the two cases. That is also why we report `stat("accept", a)`.
+
+**The high goal.** `target_accept` is 0.95, and not 0.8. Each rejected step turns the chain around, so it goes back where it came from. With short paths, this must be rare.
+
+## Why this gives the right answer
+
+We look at position and momentum together, with the density
+
+$$
+\Pi(q, p) \propto e^{-H(q, p)} = \pi(q)\; e^{-\frac{1}{2} \sum_i m_i p_i^2} .
+$$
+
+The step consists of three parts, and each keeps $\Pi$ unchanged:
+
+1. **Mixing** changes only $p$, and keeps its normal distribution, as we have just calculated.
+2. **The path, followed by turning the momentum around**, is its own way back: if you do it twice, you are at the start again. It also keeps volumes. For such a move, the rule $\min(1, e^{H - H'})$ is correct, as for [HMC](/lapis/write/leapfrog/#where-the-correction-comes-from).
+3. **Turning around, always.** $H$ contains only $p^2$, so $p$ and $-p$ are equally likely.
+
+If the path is accepted, we turn around in part 2 *and* in part 3, so nothing is left of it. If it is rejected, only part 3 remains: `p = -p0`. $\square$
+
+## How good is it?
+
+We used 100 independent standard normal parameters, with one leapfrog step for each draw, and 80,000 draws:
+
+| `keep` | ESS of the worst parameter |
+| --- | --- |
+| 0 (forget everything) | 668 |
+| 0.5 | 4,413 |
+| 0.9 | **10,867** |
+| 0.95 | 9,172 |
+| 0.99 | 772 |
+
+Only by remembering, the sampler gets 16 times better, at the same cost. But if it never forgets, it gets worse again, because it runs in circles, like HMC with a path that is too long.
+
+How does it compare with others, for 1,000 gradients?
+
+| | ESS per 1,000 gradients |
+| --- | --- |
+| `mala` | 63 |
+| `persistent_hmc` with `keep = 0.9` | 136 |
+| NUTS | 228 |
+
+So it is better than `mala`, but not as good as NUTS, at least for this model.
+
+## When to use it
+
+- **As a building block.** It is the simplest kernel with a momentum that is kept, so it is a good start for your own ideas. Many newer methods are based on it.
+- **If each step should cost the same.** NUTS sometimes needs 3 gradients and sometimes 1,000. Here, it is always the same number. This helps if many chains run together, for example [on a graphics card](/backends/jax/).
+- **In a [combination](/lapis/combine/blocks/)**, where other blocks change after each step. A long path would be wasted there, because the situation changes anyway.
+
+## A little history
+
+HMC was invented in 1987, to simulate the particles inside of atomic nuclei. These calculations were among the largest of their time, so physicists looked for every possible improvement.
+
+In 1991, Alan Horowitz published the method on this page, with the title *A generalized guided Monte Carlo algorithm*. Both HMC and the much older simulation with friction and noise, which is named after Paul Langevin, are special cases of it: you get one with `keep = 0`, and the other with a single tiny step.
+
+For a long time, it was not popular, because every rejected step turns the chain around. Newer ideas, for example from Radford Neal in 2020, reduce this problem. So there is new interest in it.
+
+## Further reading
+
+- A. M. Horowitz (1991). *A Generalized Guided Monte Carlo Algorithm.* Physics Letters B 268.
+- S. Duane, A. D. Kennedy, B. J. Pendleton and D. Roweth (1987). *Hybrid Monte Carlo.* Physics Letters B 195. The beginning of HMC.
+- R. M. Neal (2020). *Non-Reversibly Updating a Uniform [0,1] Value for Metropolis Accept/Reject Decisions.* arXiv:2001.11950.

@@ -3,6 +3,364 @@ title: "Error messages"
 description: "What each compiler error means and how to fix it."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Error index"]} />
+This page lists the messages you are most likely to meet, sorted by what you were doing, with what
+they mean and what to do. Every message on it is real output of `laplace 0.7.0`.
+
+## How to read a message
+
+```
+error: `curves::helper` is private to package `curves`
+  --> garden.laplace:3:20
+  help: only items marked `pub` can be used outside their package. This build uses the installed `curves@0.2.0`; if a newer release made `helper` public, run `laplace update curves`
+```
+
+| Line | Meaning |
+| --- | --- |
+| `error:` | What is wrong. The command stopped there. |
+| `-->` | Where: the file, the line and the column. Not every message has this line yet. |
+| `help:` | What to do. Most messages have one. |
+
+A `warning:` does not stop anything. Laplace prints it and carries on, for example when a template
+has a blank it never uses, or when a dependency comes from a folder on your computer.
+
+When something goes wrong, `laplace` exits with status 1. A few commands have other codes, which
+their [help](/reference/cli/) describes: `laplace build --check` exits with 1 when the output would
+change, and `laplace self-update --check` with 10 when there is a newer version.
+
+<Aside type="note">
+Messages about a library added with `--path` name the files in your own folder, such as
+`../lib2/lib2.laplacelib`. For a library from the registry or from git, they name the installed copy
+below `~/.laplace/`; you cannot change that copy, but the line tells the author where to look.
+</Aside>
+
+## In a model
+
+### Imports and names
+
+```
+error: `trees` is imported but not recorded in laplace.lock -- run `laplace add trees` first
+```
+
+You can only import a library that the project has added. Run `laplace add trees` (with `--path`
+or `--git` if it is not in the registry). [Add first, then import](/language/library-block/#add-first-then-import).
+
+```
+error: `curves::logistic(` is called, but `curves` was not imported in the `library { }` block
+  --> garden.laplace:2:20
+  help: add `import curves` to the `library { }` block (and `laplace add curves` first if the project does not have it yet)
+```
+
+Add `import curves` to the `library { }` block. If `curves` is only used by another library of
+yours, you still have to add and import it yourself: [imports are not passed on](/language/library-block/#imports-are-not-passed-on).
+
+```
+error: `curves::logistc(` is called, but `curves` defines no `logistc`
+  --> garden.laplace:3:20
+  help: `laplace doc curves` lists what it provides
+```
+
+A typing mistake, or a function that this version of the library does not have.
+
+```
+error: `curves::helper` is private to package `curves`
+  --> garden.laplace:3:20
+```
+
+The library has this function, but it is not public: it is not meant to be used from outside.
+Look for a public function that does what you need (`laplace doc curves`). [Visibility](/language/visibility/).
+
+```
+error: the `library { }` block imports `curves@0.1.0`, but laplace.lock pins `curves` at 0.2.0 -- change the dependency in laplace.toml and re-lock (`laplace add` / `laplace update`), or drop the `@0.1.0` to use the locked version
+```
+
+A version in an `import` is a check, and it failed. [Asking for an exact version](/language/library-block/#asking-for-an-exact-version).
+
+```
+error: `my__x` contains `__`, which laplace reserves for generated names
+  --> garden.laplace:1:19
+  help: rename it with a single underscore (`my_x`) -- laplace builds its own names with `__` (`pkg::func` compiles to `pkg__func`), so hand-written names may not use it
+```
+
+[Names you cannot use](/language/namespaces/#names-you-cannot-use).
+
+```
+error: `@foo` is not a laplace construct
+  --> garden.laplace:2:9
+  help: laplace reserves `@` words for its own constructs (`@use`, `@expand`, `@template`, `@macro`, `@wait`, `@lp`); Stan has no `@` syntax, so remove it or check the spelling
+```
+
+```
+error: `pub` has no meaning in a `.laplace` model
+  --> garden.laplace:2:2
+  help: `pub` marks what a library exports and belongs in a `.laplacelib` file; a model's own functions need no marker, so delete it
+```
+
+### Templates and macros
+
+```
+error: package `curves` has no template `varyin`
+  --> garden.laplace:2:1
+  help: `curves` defines varying
+```
+
+```
+error: `@use curves::varying` takes 2 argument(s) but was given 1
+  --> garden.laplace:2:1
+  help: the template declares `varying($name: ident, $N: expr)`
+```
+
+The `help:` line shows what the template expects. `laplace doc curves::varying` describes it.
+
+```
+error: `a + 1` is not a valid identifier, which `$name` requires
+  --> garden.laplace:2:1
+  help: pass a bare name here -- this slot becomes part of a declared variable's name
+```
+
+An `ident` blank takes a name, nothing else.
+
+```
+error: `3;` is not a single expression, which `$N` requires: it contains `;`, so it is a statement rather than an expression
+  --> garden.laplace:2:1
+  help: pass one self-contained expression, with no statements and no `;`
+```
+
+An `expr` blank takes one expression: no `;`, no `~`, and every bracket closed.
+
+```
+error: `a` is declared twice: once by garden.laplace:3, and again by `@use curves::varying(a, 3)` at garden.laplace:2:1
+  help: give one of them a different name -- that is what the `ident` placeholder is for
+```
+
+The template creates a name that your model already has. [When names clash](/language/templates/#when-names-clash).
+
+```
+error: macro `curves::show` cannot be expanded in `model`
+  --> garden.laplace:4:3
+  help: it declares `in generated quantities`
+```
+
+Move the `@expand` line into one of the blocks that the `help:` line names.
+[Why you have to name the block](/language/macros/#why-you-have-to-name-the-block).
+
+```
+error: `@use` inside a block
+  --> garden.laplace:3:9
+  help: `@use` adds pieces to several blocks, so it is written at the top level, outside every block; to expand statements at this spot, a library offers a macro and you write `@expand pkg::macro(...);`
+```
+
+`@use` goes outside all blocks, best just below `library { }`. It is `@expand` that goes inside one.
+
+```
+error: `@expand pkg::macro(...)` must end with `;`
+  --> garden.laplace:5:3
+  help: add the `;` after the closing parenthesis, as for `@use`
+```
+
+### Functions as arguments
+
+```
+error: `over_time` needs the return size of `height_and_rate` (used via `@wait(f)`)
+  --> table.laplace:24:24
+  help: annotate the return type, e.g. `vector[2] height_and_rate(...)`
+```
+
+[When the result has an unknown size](/language/functions-as-arguments/#when-the-result-has-an-unknown-size).
+The other limits of this feature each have their own message and `help:`; they are listed in
+[What you cannot do yet](/language/functions-as-arguments/#what-you-cannot-do-yet).
+
+## In a library
+
+These messages appear when the library is added or updated (`laplace add`, `laplace update`), when
+a model that imports it is built, and when you run [`laplace test`](/libraries/testing/) in the
+library. The examples come from a library in the folder `../lib2`, added with `--path`.
+
+```
+error: ../lib2/lib2.laplacelib: a `.laplacelib` file cannot contain a `model` block -- a library provides functions to a model, it is not a model itself (move this into the `.laplace` file that uses the library)
+```
+
+A library holds functions, templates and macros. The same goes for `data`, `parameters` and the
+other model blocks. To ship model pieces, write a [template](/language/templates/).
+
+```
+error: ../lib2 imports `curves`, but `lib2`'s laplace.toml does not list it under [dependencies] -- a library must declare every package it imports
+```
+
+Run `laplace add curves` in the library's folder.
+
+```
+error: `lib2`'s laplace.toml lists `f` under `exports`, but `f` is defined in a `.laplacelib` file, where visibility comes from the `pub` keyword and `exports` is ignored
+  help: write `pub` in front of `f`'s definition and drop it from `exports` (`exports` still applies to a package's plain `.stan` files)
+```
+
+[exports](/reference/manifest/#exports).
+
+```
+error: `lib2` marks some definitions of the function `f` `pub` and others not -- visibility applies to the name, because Stan has one flat function namespace
+  help: mark every definition of `f` `pub`, or none of them
+```
+
+[Functions with the same name](/language/visibility/#functions-with-the-same-name).
+
+```
+error: template `t` declares `scale` with a fixed name
+  --> ../lib2/lib2.laplacelib:2:21
+  help: name it from an `ident` placeholder, as `${name}_scale` -- a fixed name would collide the second time this is used
+```
+
+```
+error: template `t` refers to `P`, which it does not declare
+  --> ../lib2/lib2.laplacelib:2:23
+  help: a template cannot reach for one of the model's own variables; pass `P` in as a placeholder instead
+```
+
+The two rules of templates and macros: [Two rules for writing templates](/language/templates/#two-rules-for-writing-templates).
+
+```
+error: macro `m` cannot be expanded in `generated quantities`: a `~` statement is not legal in `generated quantities`, and `$n ~ normal(0, 1)` is in its body
+  --> ../lib2/lib2.laplacelib:2:3
+  help: drop `generated quantities` from the `in` list, or move that statement out of the body
+```
+
+## Adding and installing libraries
+
+```
+error: package `stats` is not in the package index https://github.com/laplace-lang/laplace-registry
+  help: `laplace search stats` lists registered packages with similar names; a package that is not registered can still be used straight from its repository: `laplace add stats --git <url> --tag <tag>`
+```
+
+```
+error: cannot pick one version of `curves`, no version satisfies every requirement:
+  this project requires `^2`
+  available versions: 0.1.0
+  help: loosen the range in laplace.toml, or `laplace update` the package that asks for the other one
+```
+
+The message lists everyone who asks for `curves` and what they accept. Nothing in your project has
+changed. [When versions do not fit together](/libraries/dependencies/#when-versions-do-not-fit-together).
+
+```
+error: the package at ../curves/laplace.toml is named `curves`, but it was added as `bends`
+  help: use its own name (`curves`), or change `name` in that laplace.toml
+```
+
+```
+error: laplace.toml lists `curves` but there is no laplace.lock, so there is nothing to install
+  help: run `laplace update` to resolve and lock them (`install` only restores what a lock pins)
+```
+
+`install` only restores what a lock records. [Who writes it, who reads it](/reference/lockfile/#who-writes-it-who-reads-it).
+
+```
+error: checksum mismatch for `noise@0.1.0`: laplace.lock records sha256:41ecbbcc…, but its source (git+https://github.com/your-name/noise@v0.1.0#lib) now hashes to sha256:45139470…
+  the package changed without a version bump (or its tag was moved), so neither copy is installed
+  help: if the new contents are intended, run `laplace update noise` to re-pin them in laplace.lock; otherwise ask the author to restore 0.1.0 and publish the change as a new version
+```
+
+The library is no longer what the lock recorded. [Checksums](/reference/lockfile/#checksums).
+
+```
+error: laplace.lock has path dependency: curves (path+../curves) -- a path dependency only exists on this machine, so the lock cannot reproduce it elsewhere
+  help: depend on a released version (registry or `--git ... --tag ...`) before relying on --locked
+```
+
+`install --locked` is for places where everything must come from the lock, such as a server that
+checks your project. [From a folder](/reference/manifest/#from-a-folder).
+
+```
+error: laplace.toml requires laplace >=9.0, but this is laplace 0.7.0
+  help: update the compiler with `laplace self-update` (it prints the right command if laplace came from a package manager)
+```
+
+The project, or one of its libraries, needs a newer compiler. [Version ranges](/reference/manifest/#version-ranges).
+
+## When Stan reports an error
+
+Laplace does not check Stan code; Stan does, when the model is compiled. Its messages point at the
+`.stan` file in `build/`. [When Stan reports an error](/language/generated-stan/#when-stan-reports-an-error)
+shows how to find the line in your own file. `laplace build --validate` runs Stan's checker right
+after building.
+
+## In kernels, samplers and targets
+
+`laplace sampler check <file>` reports mistakes in `.lapis` and `.lapsampler` files, in the form
+`file:line:column: message`. [Finding mistakes](/lapis/write/language/#finding-mistakes) lists
+the common ones in a kernel, and [the rules](/lapis/write/ending/#the-rules) explain the messages
+about `propose` and `move`.
+
+### Names and packages
+
+```
+colours.lapis:3:5: `lp` is a built-in and cannot be redeclared
+```
+
+`lp`, `q`, `grad` and `dim` have a meaning in kernels, so they are taken everywhere in Lapis. Choose another name, for example `total`.
+
+```
+mine.lapis:10:23: `walks` has no function `heavy_stp`; its public functions are: heavy_step
+```
+
+```
+fit.lapsampler:17:5: `growth::prior` is private to package `growth` (it is not marked `pub`); its public functions are: growth_curve, logistic
+```
+
+A typing mistake, or a function without [`pub`](/lapis/laplace/packages/#writing-the-functions).
+
+```
+error: `walks` is a kernel package: its kernels are used from a .lapsampler's library { } block (`laplace sample model.laplace --sampler <file>.lapsampler`), not from a model
+  help: remove `import walks` from this file's library { } block
+```
+
+[Using a kernel from a package](/lapis/share/packages/#using-a-kernel-from-a-package).
+
+### In a target
+
+```
+beans.lapsampler:16:3: duplicate `target` block
+```
+
+[Can I have several targets?](/lapis/laplace/target/#can-i-have-several-targets)
+
+```
+beans.lapsampler:14:5: `height` is a real, but `beans` takes a vector as `cm`
+```
+
+The names in the `log_density` line are in the wrong order, or one is missing. [Reading the `log_density` line](/lapis/laplace/target/#reading-the-log_density-line).
+
+```
+beans.lapsampler:11:7: `corr_matrix` is a Stan type that a target does not have in this release: a target's types are int, real, vector, matrix and array[] of those, and for parameters simplex, ordered, positive_ordered and cholesky_factor_corr. help: declare the unconstrained values and transform them in the function (with the log Jacobian), or keep this model in Stan
+```
+
+[What is not there yet](/lapis/laplace/data/#what-is-not-there-yet) lists what to use instead.
+
+```
+error: beans.lapsampler has a `target { }`, which runs on the JAX backend only in this release (the CPU backend has no automatic differentiation). help: add --backend jax (JAX also runs on a CPU)
+```
+
+### While running
+
+```
+error: `nuts` has no setting `foo`; its settings are: step_size, target_accept, max_depth
+```
+
+[Changing the settings of a sampler](/lapis/use/run/#changing-the-settings-of-a-sampler).
+
+```
+error: --data: `cm` has 12 elements; it is declared with 13
+```
+
+[When something does not fit](/lapis/laplace/data/#when-something-does-not-fit).
+
+```
+error: the default sampler, nuts, does not run on the JAX backend yet. help: give --sampler rwm, mala, or a .lapis marked `: jax`
+```
+
+[Which samplers run on JAX](/backends/jax/#which-samplers-run-on-it).
+
+```
+warning: R-hat is above 1.01 for 5 of 5 quantities (worst: sigma, 1.660): the chains have not mixed, so do not use the draws yet. help: a longer warmup and more draws; if it stays high, look for separate modes or a parameterisation the sampler finds hard
+```
+
+Not a mistake in a file: the run finished, but the result cannot be trusted. [The summary](/lapis/use/run/#the-summary).

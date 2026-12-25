@@ -1,0 +1,34 @@
+---
+title: "Overview"
+description: "The programs and packages around Laplace, and which one you need."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The compiler is all you need to write and build models. The other tools make it more comfortable to use, or add
+something to it. Each of them is optional.
+
+| Tool | What it does | You need it if |
+| --- | --- | --- |
+| [`laplace`](/reference/cli/) | The compiler: builds models, manages libraries | always |
+| [`laplace-sample`](/lapis/use/run/) | Runs models with samplers of your choice | you want another sampler than Stan's |
+| [`laplace-jax`](/backends/jax/) | Runs models and samplers on a graphics card | you use `--backend jax` |
+| [cmdlaplacer](/tooling/cmdlaplacer/) | Laplace from R | you work in R |
+| [Python](/tooling/python/) | Laplace from Python. No package yet, but it takes two lines. | you work in Python |
+| [Editor extension](/start/installation/#add-laplace-to-your-editor) | Colours, completion, error messages while you type | you use Positron, VS Code or a similar editor |
+
+## How they fit together
+
+Every tool talks to the same two programs, `laplace` and `laplace-sample`. They contain no logic of their own for compiling or
+sampling. So it makes no difference whether you build a model from R, from Python or in the terminal: you get the same `.stan` file.
+
+It also means that a tool can only do what the installed programs can do. If something is missing, first check their versions:
+
+```sh
+laplace --version
+laplace-sample --version
+```
+
+<Aside type="tip">
+Keep `laplace`, `laplace-sample` and `laplace-jax` at **the same version**. They are released together.
+</Aside>

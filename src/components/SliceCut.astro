@@ -1,0 +1,94 @@
+---
+// A slice through a density with two hills, for
+// lapis/write/examples/slice.mdx. Calculated, not drawn by hand.
+const n = (v: number, m: number, s: number) => Math.exp(-0.5 * ((v - m) / s) ** 2) / s;
+const f = (v: number) => 0.6 * n(v, -1.6, 0.8) + 0.4 * n(v, 1.7, 0.7);
+const height = 0.3;
+const x0 = -1.1;
+const left = -3.1;
+const right = 2.9;
+const x = (v: number) => 320 + v * 72;
+const y = (v: number) => 215 - v * 230;
+const grid = Array.from({ length: 321 }, (_, i) => -4 + i * 0.025);
+const curve = 'M' + grid.map((v) => `${x(v).toFixed(1)},${y(f(v)).toFixed(1)}`).join('L');
+// The parts of the line where the density is above the cut.
+const parts: number[][] = [];
+grid.forEach((v, i) => {
+	const on = f(v) > height;
+	const was = i > 0 && f(grid[i - 1]) > height;
+	if (on && !was) parts.push([v, v]);
+	if (on) parts[parts.length - 1][1] = v;
+});
+---
+
+<figure class="slice not-content">
+	<svg viewBox="0 0 640 290" role="img" aria-label="A density curve with two hills. A horizontal line cuts through both. The two pieces of the line inside the hills are the slice. Below, an interval reaches from left of the first hill to right of the second, and contains the current point x0.">
+		<path d={curve} class="curve" />
+		<line x1={x(-4)} x2={x(4)} y1={y(0)} y2={y(0)} class="axis" />
+		<line x1={x(-4)} x2={x(4)} y1={y(height)} y2={y(height)} class="cut" />
+		{parts.map((p) => <line x1={x(p[0])} x2={x(p[1])} y1={y(height)} y2={y(height)} class="part" />)}
+		<line x1={x(x0)} x2={x(x0)} y1={y(0)} y2={y(f(x0))} class="cut" />
+		<circle cx={x(x0)} cy={y(height)} r="5.5" class="now" />
+		<line x1={x(left)} x2={x(right)} y1="248" y2="248" class="interval" />
+		<line x1={x(left)} x2={x(left)} y1="241" y2="255" class="interval" />
+		<line x1={x(right)} x2={x(right)} y1="241" y2="255" class="interval" />
+		<text x={x(4)} y={y(height) - 8} text-anchor="end">height</text>
+		<text x={x(x0)} y={y(0) + 17} text-anchor="middle">x0</text>
+		<text x={x(left)} y="273" text-anchor="middle">left</text>
+		<text x={x(right)} y="273" text-anchor="middle">right</text>
+	</svg>
+	<figcaption>The thick pieces of the line are the slice: all places where the density is above the cut.</figcaption>
+</figure>
+
+<style>
+	.slice {
+		--mark: #8b5cf6;
+		margin: 1.5rem 0;
+	}
+	:global([data-theme='light']) .slice {
+		--mark: #6d28d9;
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.curve {
+		fill: none;
+		stroke: var(--sl-color-gray-2);
+		stroke-width: 2;
+	}
+	.axis {
+		stroke: var(--sl-color-gray-4);
+	}
+	.cut {
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.part {
+		stroke: var(--mark);
+		stroke-width: 6;
+		stroke-linecap: round;
+	}
+	.now {
+		fill: var(--sl-color-bg);
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	.interval {
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	text {
+		fill: var(--sl-color-white);
+		font-size: 14px;
+		font-weight: 600;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+</style>

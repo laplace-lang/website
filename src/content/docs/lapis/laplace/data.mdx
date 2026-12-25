@@ -1,0 +1,343 @@
+---
+title: "Data and parameters"
+description: "Everything you can declare in a target, with examples: arrays, NumPy files, simplexes, ordered vectors and non-centred parameters."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The two blocks `data { }` and `parameters { }` of a [target](/lapis/laplace/target/) look like the blocks of a Stan model, and
+mean the same. This page shows what you can write in them.
+
+## Data
+
+```lapsampler
+data {
+  int<lower=1> N;
+  int<lower=1> J;
+  array[N] int<lower=1, upper=J> group;
+  vector[N] day;
+  matrix[N, 2] X;
+}
+```
+
+| You write | What it is |
+| --- | --- |
+| `int n;` | A whole number |
+| `real x;` | A number |
+| `vector[N] x;` | `N` numbers |
+| `matrix[N, K] X;` | A table with `N` rows and `K` columns |
+| `array[N] int y;` | `N` whole numbers |
+| `array[N] vector[K] x;` | `N` vectors. Any of the types above can be in an array. |
+| `array[] int y;` | Whole numbers, as many as the data file has |
+
+- **Sizes** may use whole numbers that are declared before, also in small calculations, such as `N - 1` or `2 * K`.
+- **Limits** such as `<lower=1, upper=J>` are checked before anything runs.
+- **`array[N]` or `array[]`?** With `array[N]`, Laplace checks that the length is right. So use it whenever you know the length.
+  `array[]` accepts any length.
+
+There is no `row_vector`, and no `transformed data`. Prepare the data in R or Python instead.
+
+<Aside type="caution" title="Always give the limits of an index">
+If a whole number is used to look something up, as `group` above, write its limits. Laplace then checks every value before the run starts.
+Inside a target, an index that does not fit is not reported, and the result is wrong without a warning.
+</Aside>
+
+### The data file
+
+There are three kinds. All of them go behind `--data`.
+
+**JSON** is the same file that CmdStan uses. In R, `cmdstanr::write_stan_json(my_list, "data.json")` writes one. In Python, it is
+`cmdstanpy.write_stan_json("data.json", my_dict)`.
+
+**NumPy, one file.** If your data is in Python, save it as an `.npz` file, with one array for each name:
+
+```python title="save.py"
+import numpy as np
+
+day = np.array([3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39], dtype=float)
+cm = np.array([1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5])
+
+np.savez("plant.npz", N=len(day), day=day, cm=cm)
+```
+
+```sh
+laplace sample --sampler beans.lapsampler --backend jax --data plant.npz
+```
+
+**NumPy, a folder.** A folder with one `.npy` file for each name works too: `--data plant/`, with `N.npy`, `day.npy` and `cm.npy` in it.
+
+The draws are the same with all three, digit by digit. For large data, prefer NumPy: the numbers do not have to be turned into text and back.
+
+Three things to know about arrays:
+
+- Whole numbers must be saved as whole numbers. `np.array(13.0)` for an `int` is an error.
+- An `array[J] vector[K]` is an array with `J` rows and `K` columns, so the order is the same as in Stan.
+- `.npz` files also work for Stan models.
+
+### When something does not fit
+
+Laplace compares the data with your declarations before it starts, and names what is wrong:
+
+```
+error: --data: `cm` has 12 elements; it is declared with 13
+```
+
+```
+error: --data: `cm` is declared `vector[13]`, and its array has shape (12,)
+```
+
+```
+error: --data: `N` is declared `int`, and its array holds floats (<f8). help: save it with an integer dtype (`x.astype(int)`)
+```
+
+```
+error: --data: `N` is 0, below its lower bound 1
+```
+
+```
+error: --data has no `cm` (declared in the target's data { })
+```
+
+## Parameters
+
+```lapsampler
+parameters {
+  real mu;
+  real<lower=0> tau;
+  real<lower=0, upper=1> p;
+  vector[J] z;
+  matrix[2, H] W;
+  simplex[K] share;
+  ordered[K - 1] cut;
+}
+```
+
+| You write | The values | The function gets |
+| --- | --- | --- |
+| `real`, `vector[N]`, `matrix[R, C]` | Any numbers | the same type |
+| `<lower=...>`, `<upper=...>`, or both, on one of these | Within the limits | the same type |
+| `<offset=..., multiplier=...>` on one of these | Any numbers: [see below](#non-centred-parameters) | the same type |
+| `simplex[K]` | `K` positive numbers that add up to 1 | a `vector` |
+| `ordered[K]` | `K` numbers, each larger than the one before | a `vector` |
+| `positive_ordered[K]` | The same, and all positive | a `vector` |
+| `cholesky_factor_corr[K]` | A correlation matrix, as its Cholesky factor | a `matrix` |
+
+Laplace does with them exactly what Stan does: the sampler works on a transformed scale without limits, and the
+[correction](/lapis/ideas/) for this (the log Jacobian) is added for you. Your function always sees the original values, and so do
+the result files.
+
+**The columns in the result files** have Stan's names: `z.1`, `z.2`, and so on for a vector, and `W.1.2` for row 1, column 2 of a matrix.
+
+**Limits may only use data**, not other parameters:
+
+```
+beans.lapsampler:11:18: `height` in a lower bound: it may use only numbers and int or real data declared before it
+```
+
+### Example: shares that add up to 1
+
+We counted the colours of 50 flowers: 31 white, 12 pink, 5 red and 2 blue. What is the share of each colour in the whole field?
+
+```lapis title="colours.lapis"
+functions {
+  real colours(vector counts, vector prior, vector share) {
+    return dirichlet_lpdf(share | prior) + dot_product(counts, log(share));
+  }
+}
+```
+
+```lapsampler title="colours.lapsampler" {9}
+sampler colours {
+  target {
+    data {
+      int<lower=2> K;
+      vector<lower=0>[K] counts;
+      vector<lower=0>[K] prior;
+    }
+    parameters {
+      simplex[K] share;
+    }
+    log_density = ./colours.lapis::colours(counts, prior, share);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+```json title="colours.json"
+{ "K": 4, "counts": [31, 12, 5, 2], "prior": [1, 1, 1, 1] }
+```
+
+| | `share.1` | `share.2` | `share.3` | `share.4` |
+| --- | --- | --- | --- | --- |
+| Target, `mala` | 0.593 ± 0.066 | 0.241 ± 0.057 | 0.111 ± 0.042 | 0.056 ± 0.031 |
+| The same model in Stan, NUTS | 0.593 ± 0.066 | 0.240 ± 0.057 | 0.111 ± 0.043 | 0.055 ± 0.030 |
+
+(All tables on this page show mean ± standard deviation. The targets ran with 8 chains of 10,000 draws after 2,000 warmup steps, unless the text
+says something else.)
+
+### Example: cut points in the right order
+
+200 people rated a photo from 1 to 4, and we know how bright each photo was. The model has one line that says how much the light counts, and three cut
+points between the four ratings. The cut points must be in order, so they are `ordered`:
+
+```lapis title="ratings.lapis"
+functions {
+  real ratings(vector light, array[] int rating, real beta, vector cut) {
+    return normal_lpdf(beta | 0, 2)
+         + normal_lpdf(cut | 0, 3)
+         + ordered_logistic_lpmf(rating | beta * light, cut);
+  }
+}
+```
+
+```lapsampler title="ratings.lapsampler" {7,11}
+sampler ratings {
+  target {
+    data {
+      int<lower=1> N;
+      int<lower=2> K;
+      vector[N] light;
+      array[N] int<lower=1, upper=K> rating;
+    }
+    parameters {
+      real beta;
+      ordered[K - 1] cut;
+    }
+    log_density = ./ratings.lapis::ratings(light, rating, beta, cut);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+Notice the two ways to write the array: the target says `array[N] int`, so that the length is checked. The function says `array[] int`, as in Stan,
+because a function accepts any length.
+
+| | `beta` | `cut.1` | `cut.2` | `cut.3` |
+| --- | --- | --- | --- | --- |
+| Target, `mala` | 1.105 ± 0.167 | −1.418 ± 0.184 | 0.111 ± 0.154 | 1.728 ± 0.202 |
+| The same model in Stan, NUTS | 1.109 ± 0.167 | −1.424 ± 0.182 | 0.110 ± 0.151 | 1.728 ± 0.205 |
+
+### Example: a correlation
+
+Two measurements on each of 60 plants, and we want to know how strongly they are related:
+
+```lapis title="traits.lapis"
+functions {
+  real traits(matrix Y, vector mu, vector sd, matrix L) {
+    matrix[rows(L), cols(L)] scale = diag_pre_multiply(sd, L);
+    real total = normal_lpdf(mu | 0, 10) + normal_lpdf(sd | 0, 5)
+               + lkj_corr_cholesky_lpdf(L | 2);
+    for (n in 1:rows(Y)) {
+      total += multi_normal_cholesky_lpdf(row(Y, n) | mu, scale);
+    }
+    return total;
+  }
+}
+```
+
+```lapsampler title="traits.lapsampler" {11}
+sampler traits {
+  target {
+    data {
+      int<lower=1> N;
+      int<lower=1> K;
+      matrix[N, K] Y;
+    }
+    parameters {
+      vector[K] mu;
+      vector<lower=0>[K] sd;
+      cholesky_factor_corr[K] L;
+    }
+    log_density = ./traits.lapis::traits(Y, mu, sd, L);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+`L` is the Cholesky factor of the correlation matrix, not the matrix itself. For two measurements, the correlation is the element `L.2.1`:
+
+| | `mu.1` | `mu.2` | `L.2.1` |
+| --- | --- | --- | --- |
+| Target, `mala` | 9.952 ± 0.263 | 2.818 ± 0.055 | 0.493 ± 0.097 |
+| The same model in Stan, NUTS | 9.950 ± 0.264 | 2.819 ± 0.055 | 0.492 ± 0.097 |
+
+<Aside type="tip" title="This one needed more warmup">
+With 2,000 warmup steps, this run ended with a [warning](/lapis/use/run/#the-summary): R-hat was 1.03. The mean of the first measurement is about 10, and all chains start near 0, so
+`mala` has a long way to go. With `--warmup 10000`, everything was fine. Standardising the data (subtracting the mean and dividing by the standard deviation) also
+solved it, with the normal warmup.
+</Aside>
+
+## Non-centred parameters
+
+This is the best known trick for hierarchical models, and targets have it built in, as in Stan.
+
+Suppose eight schools each have their own effect `theta`, and the effects come from a common distribution, `normal(mu, tau)`. Written directly, this is hard for any
+sampler: when `tau` is small, all `theta` have to be very close together, and when it is large, they can be far apart. So the right step size changes all the time.
+
+The solution is to let the sampler work with a **standardised** value instead, $z = (\theta - \mu) / \tau$, which always has the same scale. You write:
+
+```lapsampler title="schools.lapsampler" {11}
+sampler schools {
+  target {
+    data {
+      int<lower=1> J;
+      vector[J] y;
+      vector<lower=0>[J] se;
+    }
+    parameters {
+      real mu;
+      real<lower=0> tau;
+      vector<offset=mu, multiplier=tau>[J] theta;
+    }
+    log_density = ./schools.lapis::schools(y, se, mu, tau, theta);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+Read the line as: "`theta` is a vector. To sample it, shift it by `mu` and scale it by `tau`."
+
+Nothing changes in the model itself. The function gets the real `theta`, and gives it its normal prior:
+
+```lapis title="schools.lapis" {4}
+functions {
+  real schools(vector y, vector se, real mu, real tau, vector theta) {
+    return normal_lpdf(mu | 0, 10) + normal_lpdf(tau | 0, 10)
+         + normal_lpdf(theta | mu, tau)
+         + normal_lpdf(y | theta, se);
+  }
+}
+```
+
+We ran it with and without `<offset=mu, multiplier=tau>`. Nothing else is different in the first two lines, also not the number of draws:
+
+| | Largest R-hat | Smallest ESS | `tau` | Can you use it? |
+| --- | --- | --- | --- | --- |
+| `vector[J] theta;` | 1.322 | 13 | 4.33 ± 3.36 | No |
+| `vector<offset=mu, multiplier=tau>[J] theta;` | 1.001 | 4,434 | 4.73 ± 3.65 | Yes |
+| The same as the second, in Stan with NUTS (8,000 draws) | 1.002 | 2,629 | 4.78 ± 3.64 | Yes |
+
+The offset and the multiplier may use data, and real parameters that are declared **before**. You can leave out one of them. They cannot be combined with `lower` and `upper`.
+
+<Aside type="note">
+If each group has a lot of data, the direct way (without `offset` and `multiplier`) is often the better one. If you are not sure, try both, and take the one with the larger effective sample size.
+</Aside>
+
+## What is not there yet
+
+| Not available | Instead |
+| --- | --- |
+| Arrays of parameters, `array[J] vector[K] b;` | A `matrix[K, J] b;`. Column `j` is `b[:, j]`. |
+| Several simplexes in an array | One line for each: `simplex[K] a;` and `simplex[K] b;` |
+| `corr_matrix`, `cov_matrix`, `cholesky_factor_cov` | `cholesky_factor_corr`, and a vector of scales, as in the example above |
+| `unit_vector`, `sum_to_zero_vector`, `row_vector` | Keep this model in Stan |
+| `int` parameters | Sum them out, as in Stan |
+| `generated quantities` | Calculate them from the draws, in R or Python |

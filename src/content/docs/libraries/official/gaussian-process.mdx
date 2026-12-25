@@ -1,0 +1,98 @@
+---
+title: "gaussian_process"
+description: "Gaussian process kernels, models and predictions for Laplace."
+---
+
+A **Gaussian process** (GP) is a prior over functions. You use one when you believe that some
+quantity changes smoothly with an input, such as time or distance, but you do not want to choose
+the shape of the curve yourself. `gaussian_process` gives you the pieces to build GP models in
+Laplace, so you do not have to write them out in Stan again for every model.
+
+|  |  |
+| --- | --- |
+| **Add it** | `laplace add gaussian_process` |
+| **Version** | 1.0.3 |
+| **License** | MIT |
+| **Author** | Metodi Latinov |
+| **Code** | [github.com/mlatinov/laplace-gaussian_processes-](https://github.com/mlatinov/laplace-gaussian_processes-) |
+| **Tests** | 24, covering all 48 public functions |
+
+## What is inside
+
+A GP model has three parts, and the library keeps them apart:
+
+1. **A kernel** says how strongly the function at one input is tied to the function at another.
+   Each kernel returns the full covariance matrix. There are 20 of them: `rbf`, the Matérn family,
+   periodic and locally periodic kernels, linear, polynomial, Wiener and more. Each comes in two
+   forms: `<name>_cov(x, ...)` for one set of inputs, and `<name>_cross_cov(x1, x2, ...)` between
+   two sets, which is what prediction needs.
+2. **A model** turns the matrix into something you can put in a model block:
+   `marginal_normal_lpdf` when the data are normal (the function is integrated out), or `latent`
+   for any other likelihood.
+3. **Prediction** gives the function at new inputs, in `generated quantities`:
+   `predict_marginal_mean`, `predict_marginal_rng` and `predict_latent_rng`.
+
+Kernels are plain matrices, so you combine them with ordinary arithmetic: `+` adds two
+independent effects, such as a trend and a season.
+
+It also has helpers for one GP per group (`group_sizes`, `group_starts`, `group_rows`), and two
+[templates](/language/templates/) that write a complete GP regression for you:
+`gaussian_regression_rbf` and `gaussian_regression_matern_52`.
+
+To see every function with its description:
+
+```sh
+laplace doc gaussian_process
+```
+
+## Example
+
+A GP regression with one template. The model learns a smooth curve through `y` and predicts it at
+the new inputs `x_new`:
+
+```laplace title="gp.laplace"
+library {
+  import gaussian_process
+}
+
+data {
+  int<lower=1> N;
+  array[N] real x;
+  vector[N] y;
+  int<lower=1> M;
+  array[M] real x_new;
+}
+
+@use gaussian_process::gaussian_regression_rbf(
+  gp, x, y, x_new,
+  normal(0, 1), inv_gamma(5, 5), normal(0, 0.5)
+);
+```
+
+The arguments are, in order: a prefix for the names the template creates (`gp`), the inputs, the
+outcomes, the new inputs, and the priors for the size of the curve (`alpha`), how quickly it
+changes (`rho`) and the noise (`sigma`). The template creates the parameters `gp_alpha`, `gp_rho`
+and `gp_sigma`, and in `generated quantities` the predicted curve `gp_f_new` and new
+observations `gp_y_new`.
+
+We ran it on 20 noisy points of $\sin(x)$ between 0 and 9.5, with noise of 0.2, and 4 chains
+(`seed=1`):
+
+```
+              Mean  StdDev    5%    95%  R_hat
+gp_sigma      0.18   0.045  0.12   0.26    1.0
+gp_f_new[1]   0.60    0.11  0.42   0.79    1.0    x = 2.25,  sin(x) =  0.78
+gp_f_new[2]  -0.94    0.11  -1.1  -0.76    1.0    x = 4.75,  sin(x) = -1.00
+gp_f_new[3]  -0.67    0.56  -1.6   0.23    1.0    x = 10.5,  sin(x) = -0.88
+```
+
+It finds the noise level, and predicts well between the data. At `x = 10.5`, past the last data
+point, the interval is five times wider: the GP knows that it is guessing there.
+
+For a model the templates do not cover, use the functions directly. The heart of the template
+above is these two lines in the `model` block:
+
+```laplace
+matrix[N, N] K = gaussian_process::rbf_cov(x, alpha, rho);
+target += gaussian_process::marginal_normal_lpdf(y | rep_vector(0, N), K, sigma);
+```

@@ -1,8 +1,198 @@
 ---
 title: "Project and file layout"
-description: "The .laplace, .laplacelib and .stan dialects and how a project is organised."
+description: "Which files a Laplace project is made of, and what each one is for."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { FileTree, Aside } from '@astrojs/starlight/components';
 
-<Draft planned={[".laplace: model files", ".laplacelib: library files", "Plain .stan files inside packages", "laplace.toml and laplace.lock", "The build/ directory"]} />
+You write your model in a `.laplace` file. Laplace turns it into an ordinary
+`.stan` file, and you run that file with Stan the way you always have.
+
+This page explains the other files you will meet along the way.
+
+## The smallest project
+
+The smallest project is one file. If your model does not use any libraries, you
+need nothing else:
+
+<FileTree>
+
+- beans/
+  - **beans.laplace** your model
+
+</FileTree>
+
+Everything you can write in a Stan model, you can write in a `.laplace` file. So
+if you already have a Stan model, rename it from `beans.stan` to `beans.laplace`
+and you have a Laplace project. The one exception is names that contain two
+underscores in a row, such as `my__var`: Laplace keeps those for itself, so give
+them another name.
+
+To compile it, run:
+
+```sh
+laplace build beans.laplace
+```
+
+```
+wrote build/beans.stan (21 lines, 0 dependencies)
+```
+
+Laplace puts the result in a folder called `build/`. This model uses no Laplace
+features, so `build/beans.stan` is an exact copy of what you wrote.
+
+## A project that uses a library
+
+Suppose you measure the height of bean plants, and you want to describe their
+growth with an S-shaped curve. Someone has already written that curve in a
+library called `curves`, so you import it:
+
+```laplace title="beans.laplace" {1-3, 26}
+library {
+  import curves
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  // logistic() comes from the curves library
+  cm ~ normal(
+    curves::logistic(day, height, midpoint, speed),
+    sigma
+  );
+}
+```
+
+Importing a library adds two files to your project:
+
+<FileTree>
+
+- beans/
+  - beans.laplace your model
+  - **laplace.toml** the libraries you want
+  - **laplace.lock** the exact versions you got
+  - build/
+    - beans.stan the result
+
+</FileTree>
+
+You do not have to create them yourself. The `laplace add` command writes both.
+Here the library is in a folder next to the project, so we give its path:
+
+```sh
+laplace add curves --path ../curves
+```
+
+```
+added curves@0.1.0 (path+../curves)
+```
+
+The path is only needed for libraries in a folder on your computer. Libraries
+published in the Laplace registry are added by name alone: `laplace add <name>`.
+
+### `laplace.toml`: what you want
+
+This is a short list of the libraries your project uses. You can read it and edit
+it by hand.
+
+```toml title="laplace.toml"
+[dependencies.curves]
+path = "../curves"
+```
+
+### `laplace.lock`: what you got
+
+This file records exactly which version of each library was used, with a checksum
+of its contents. Laplace writes it, and you should not edit it.
+
+It exists so that other people get the same result as you. When a colleague
+copies your project and runs `laplace install`, they get the versions written in
+this file, even if newer ones have come out since.
+
+<Aside type="note">
+A library used by path, like this one, exists only on your own computer. To share
+the project, the library has to be somewhere others can download it, such as a git
+repository. See [Installing and using libraries](/libraries/using/).
+</Aside>
+
+### `build/`: the result
+
+This folder holds the compiled Stan files. Open `build/beans.stan` and you will
+find the `logistic` function copied in at the top, and your model below it. The
+file is complete, so anyone with Stan can run it, even without Laplace.
+
+Do not edit files in `build/`, because the next `laplace build` overwrites them.
+Change the `.laplace` file instead.
+
+## What a library looks like
+
+A library is also just a folder. This is the whole `curves` library:
+
+<FileTree>
+
+- curves/
+  - **curves.laplacelib** the functions
+  - **laplace.toml** the library's name and version
+
+</FileTree>
+
+The functions are in a `.laplacelib` file:
+
+```laplacelib title="curves.laplacelib"
+pub vector logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(speed * (t - midpoint));
+}
+```
+
+This is a normal Stan function with one new word in front, `pub`. It is short for
+"public" and means that models may use this function. [Visibility](/language/visibility/)
+explains it in full.
+
+A `.laplacelib` file does not need a `functions { }` block around its functions. It
+also cannot contain `data`, `parameters`, `model` or the other blocks of a model,
+because a library gives functions to a model and is not a model itself.
+
+In a library, `laplace.toml` says what the library is called and which version this
+is:
+
+```toml title="laplace.toml"
+name = "curves"
+version = "0.1.0"
+```
+
+<Aside type="tip">
+Already have functions in plain `.stan` files? A library can contain those too, and
+you do not have to rewrite them. [Writing your own library](/libraries/writing/)
+shows how.
+</Aside>
+
+## All the files at a glance
+
+| File | What it is | Who writes it |
+| --- | --- | --- |
+| `*.laplace` | A model | You |
+| `*.laplacelib` | Library functions | You, if you write a library |
+| `laplace.toml` | The libraries a project uses, or a library's name and version | You and `laplace add` |
+| `laplace.lock` | The exact library versions in use | Laplace |
+| `build/*.stan` | The compiled model | Laplace |
+
+If you use git, commit all of them, including `laplace.lock` and the compiled
+`.stan` file. Laplace produces the same output every time for the same input, so when
+the compiled file changes, the difference shows you exactly what changed in your
+model.

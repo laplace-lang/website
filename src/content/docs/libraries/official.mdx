@@ -3,6 +3,43 @@ title: "Official libraries"
 description: "Libraries maintained by the Laplace project."
 ---
 
-import Draft from '../../../components/Draft.astro';
+Official libraries are written and maintained by the Laplace project. They are in the
+[registry](/libraries/publishing/) like any other library, so you add them by name:
 
-<Draft planned={["One short page per official library, generated from the registry and laplace doc"]} />
+```sh
+laplace add gaussian_process
+```
+
+Every official library:
+
+- has tests that call **every public function**, and they pass on every published version;
+- documents every public function, so `laplace doc` can show it;
+- has an open license (MIT).
+
+Each one has a short page here: what it is for, what is inside, and one complete example that
+has been run.
+
+| Library | What it is for | Runs on |
+| --- | --- | --- |
+| [`gaussian_process`](/libraries/official/gaussian-process/) | Gaussian process kernels, models and predictions | Stan |
+| [`axon`](/libraries/official/axon/) | Small neural networks inside ordinary models | Stan |
+| [`argus`](/libraries/official/argus/) | Convolutional networks for pictures, sound and sensors | JAX |
+
+## Which one do I need?
+
+All three describe a relation whose formula you do not know. They differ in what they are good at:
+
+- **One or two inputs, and a smooth curve?** Start with `gaussian_process`. You have to choose very little, and it
+  is honest about places without data. It becomes slow with more than a few hundred points.
+- **Several inputs that work together, or a part of a larger model?** Use `axon`.
+- **Inputs with neighbours, such as pixels or moments in time?** Use `argus`.
+
+If you know the formula, you need none of them: write it into the model.
+
+## Tutorials
+
+Two longer pages build a network from its layers, step by step:
+
+- [A neural network, step by step](/libraries/official/axon-tutorial/), with `axon`: one layer, several layers, and a
+  network inside a hierarchical model.
+- [A CNN, step by step](/libraries/official/argus-tutorial/), with `argus`: a network that reads handwritten digits.

@@ -5,7 +5,7 @@
   "fileTypes": [
     "lapsampler"
   ],
-  "comment": "A .lapsampler sampler definition. Built from laplace-sample/src/lapsampler/grammar.pest; see docs/editor/phase-0-report.md section 0.2.2. `library { import pkg }` is the same syntax as in .laplace, so it is included from source.laplace. Everything else is local. Extensions (experimental): `init { optimize(...); metric = word; }`, top-level `hessian = word;`, and `population { ...; shared_archive { ... } }` are scoped blocks, so their setting names and value words do not leak into kernel lines. JAX steps 5 and 9: `target { data { batch(n) { } } parameters { } log_density|log_prior|log_likelihood = ...; }` is a scoped block too; `sgld` and `sghmc` are built-in kernel names.",
+  "comment": "A .lapsampler sampler definition. Built from laplace-sample/src/lapsampler/grammar.pest; see docs/editor/phase-0-report.md section 0.2.2. `library { import pkg }` is the same syntax as in .laplace, so it is included from source.laplace. Everything else is local. Extensions (experimental): `init { optimize(...); metric = word; }`, top-level `hessian = word;`, and `population { ...; shared_archive { ... } }` are scoped blocks, so their setting names and value words do not leak into kernel lines. JAX steps 5 and 9: `target { data { batch(n) { } } parameters { } log_density|log_prior|log_likelihood = ...; }` is a scoped block too; `sgld` and `sghmc` are built-in kernel names; laplace 0.6 adds the population kernels `demc` and `demcz`.",
   "patterns": [
     {
       "include": "#comments"
@@ -170,7 +170,7 @@
     },
     "builtin-kernels": {
       "name": "support.function.builtin.kernel.lapsampler",
-      "match": "\\b(nuts|rwm|mala|hmc|sgld|sghmc)\\b(?=\\s*\\()"
+      "match": "\\b(nuts|rwm|mala|hmc|sgld|sghmc|demc|demcz)\\b(?=\\s*\\()"
     },
     "namespaced-kernel": {
       "comment": "pkg::kernel, with or without (settings).",
@@ -188,7 +188,7 @@
       }
     },
     "path-kernel": {
-      "comment": "A local .lapkernel, unquoted: ./, ../ or / up to ( ) , ; or whitespace. Comments are matched first, so // and /* never start a path.",
+      "comment": "A local .lapis, unquoted: ./, ../ or / up to ( ) , ; or whitespace. Comments are matched first, so // and /* never start a path.",
       "name": "string.unquoted.path.lapsampler",
       "match": "(?<![A-Za-z0-9_])(?:\\.\\.?/|/)[^()\\s,;]+"
     },
@@ -536,14 +536,14 @@
       ]
     },
     "declarations": {
-      "comment": "Stan-style declarations in a target: types, <lower=, upper=> bounds and array capacities; names are left plain.",
+      "comment": "Stan-style declarations in a target: types (the constrained ones since laplace 0.7), <lower=, upper=> and <offset=, multiplier=>, and array capacities; names are left plain.",
       "patterns": [
         {
           "name": "storage.type.lapsampler",
-          "match": "\\b(int|real|vector|matrix|array)\\b"
+          "match": "\\b(int|real|vector|matrix|array|simplex|ordered|positive_ordered|cholesky_factor_corr)\\b"
         },
         {
-          "match": "\\b(lower|upper)\\s*(=)",
+          "match": "\\b(lower|upper|offset|multiplier)\\s*(=)",
           "captures": {
             "1": {
               "name": "storage.modifier.bound.lapsampler"
@@ -562,7 +562,7 @@
       ]
     },
     "target-density": {
-      "comment": "log_density | log_prior | log_likelihood = ./file.lapkernel::f(args) or pkg::f(args): which function is the density, and what it is given.",
+      "comment": "log_density | log_prior | log_likelihood = ./file.lapis::f(args) or pkg::f(args): which function is the density, and what it is given.",
       "patterns": [
         {
           "match": "\\b(log_density|log_prior|log_likelihood)\\s*(=)(?!=)",

@@ -1,8 +1,334 @@
 ---
 title: "Templates"
-description: "Reusable pieces of model blocks with typed blanks: @template and @use."
+description: "How to reuse a piece of a model that is spread over several blocks."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Steps } from '@astrojs/starlight/components';
 
-<Draft planned={["Defining a template in a .laplacelib", "Using it with @use", "Placeholder kinds: ident, expr and types", "Hygiene: why every declared name is a placeholder", "Where the pieces are inserted"]} />
+A function lets you reuse a calculation. But some parts of a model are more than a
+calculation: they need a parameter in one block, a transformation in another, and priors
+in a third. A function cannot do that. A **template** can.
+
+Templates do not exist in Stan, so this page takes them step by step. The first half is
+about using a template. The second half is about writing one.
+
+## The problem
+
+Until now we had one bean plant. Suppose you now have several pots, with a plant in
+each. Every pot has its own final height, but the plants are alike, so the heights
+should be similar to each other.
+
+A common way to write this in Stan is to estimate an average height, how much the pots
+differ, and where each pot lies in between. That takes code in three blocks:
+
+```stan
+parameters {
+  vector[P] height_raw;
+  real height_mean;
+  real<lower=0> height_sd;
+}
+
+transformed parameters {
+  vector[P] height = height_mean + height_sd * height_raw;
+}
+
+model {
+  height_raw ~ std_normal();
+  height_mean ~ normal(50, 20);
+  height_sd ~ normal(0, 10);
+}
+```
+
+(This is called a non-centred parameterization. Stan often samples it more easily than
+the direct version.)
+
+Now you want the midpoint to differ between pots as well. You write all of it again,
+with `midpoint` in place of `height`. Each time, you have to change three blocks and get
+every name right.
+
+## Using a template
+
+With a template, each of these takes one line:
+
+```laplace title="pots.laplace" {5-6}
+library {
+  import groups
+}
+
+@use groups::varying(height, P, normal(50, 20), normal(0, 10));
+@use groups::varying(midpoint, P, normal(20, 10), normal(0, 5));
+
+data {
+  int<lower=1> N;
+  int<lower=1> P;
+  array[N] int<lower=1, upper=P> pot;
+  vector[N] day;
+  vector[N] cm;
+}
+
+parameters {
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+
+model {
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+
+  cm ~ normal(
+    height[pot] .* inv_logit(speed * (day - midpoint[pot])),
+    sigma
+  );
+}
+```
+
+The template is called `varying`, and it comes from a library called `groups`. The first
+line reads: "create something called `height` that varies over `P` groups, with these two
+priors".
+
+After that, `height` is an ordinary vector in your model. You can see it being used in
+the last block.
+
+### The parts of the line
+
+```laplace
+@use groups::varying(height, P, normal(50, 20), normal(0, 10));
+```
+
+| Part | Meaning |
+| --- | --- |
+| `@use` | Put a template into this model. |
+| `groups::varying` | The library and the name of the template, as for a function. |
+| `height` | The name you choose for the new variable. |
+| `P` | How many groups there are. |
+| `normal(50, 20)` | The prior for the average. |
+| `normal(0, 10)` | The prior for how much the groups differ. |
+
+What goes in the brackets is different for each template. Its author decides.
+
+Write `@use` outside of all the blocks. We suggest putting it just below the
+`library { }` block, where it is easy to find.
+
+<Aside type="note">
+The `@` sign means that something happens while Laplace compiles the model. `@use` does
+not run when Stan runs. It writes code into your model first.
+</Aside>
+
+## What Laplace generates
+
+Laplace fills in the template and puts each piece into the right block. Here is the
+`parameters` block of the compiled file:
+
+```stan title="build/pots.stan"
+parameters {
+  // begin @use groups::varying(height, P, normal(50, 20), normal(0, 10)) -- pots.laplace:5
+  vector[P] height_raw;
+  real height_mean;
+  real<lower=0> height_sd;
+  // end @use groups::varying
+  // begin @use groups::varying(midpoint, P, normal(20, 10), normal(0, 5)) -- pots.laplace:6
+  vector[P] midpoint_raw;
+  real midpoint_mean;
+  real<lower=0> midpoint_sd;
+  // end @use groups::varying
+
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+```
+
+This is the code you would have written by hand. The comments show where each piece
+begins and ends, and which line of your model it came from.
+
+The other two blocks are filled in the same way:
+
+```stan title="build/pots.stan"
+transformed parameters {
+  // begin @use groups::varying(height, P, normal(50, 20), normal(0, 10)) -- pots.laplace:5
+  vector[P] height = height_mean + height_sd * height_raw;
+  // end @use groups::varying
+  // begin @use groups::varying(midpoint, P, normal(20, 10), normal(0, 5)) -- pots.laplace:6
+  vector[P] midpoint = midpoint_mean + midpoint_sd * midpoint_raw;
+  // end @use groups::varying
+}
+```
+
+Our model had no `transformed parameters` block, so Laplace created one.
+
+The new parameters are real parameters of your model. `height_mean` and `height_sd` will
+be in your results, and you can use them in your own code too.
+
+### Where the pieces go
+
+In every block, the pieces from templates come first and your own code comes after them.
+This is why your `model` block can use `height`. If you have several `@use` lines, they
+are added in the order you wrote them.
+
+## Writing a template
+
+Templates live in libraries, in a `.laplacelib` file. This is the one we have been using:
+
+```laplacelib title="groups.laplacelib"
+pub @template varying($name: ident, $N: expr, $mean_prior: expr, $sd_prior: expr) {
+  parameters {
+    vector[$N] ${name}_raw;
+    real ${name}_mean;
+    real<lower=0> ${name}_sd;
+  }
+
+  transformed parameters {
+    vector[$N] $name = ${name}_mean + ${name}_sd * ${name}_raw;
+  }
+
+  model {
+    ${name}_raw ~ std_normal();
+    ${name}_mean ~ $mean_prior;
+    ${name}_sd ~ $sd_prior;
+  }
+}
+```
+
+Compare it with the Stan code at the start of this page. It is the same code, with blanks
+where the parts that change used to be. Everything that starts with `$` is a blank.
+
+### Piece by piece
+
+<Steps>
+
+1. **Start with the name.**
+
+   ```laplacelib
+   pub @template varying(...) { ... }
+   ```
+
+   `@template` says that this is a template, and `varying` is its name. As with
+   functions, `pub` lets other people use it.
+
+2. **List the blanks.** They go in the brackets:
+
+   ```laplacelib
+   $name: ident, $N: expr, $mean_prior: expr, $sd_prior: expr
+   ```
+
+   Each blank has a name that starts with `$`, then a colon, then its kind. There are two
+   kinds:
+
+   | Kind | What the user fills in | Example |
+   | --- | --- | --- |
+   | `ident` | A name | `height` |
+   | `expr` | Anything that has a value, or a distribution | `P`, `2 * K`, `normal(0, 10)` |
+
+   `ident` is short for identifier, which is another word for a name. `expr` is short for
+   expression.
+
+3. **Write the blocks.** Inside the template, write the Stan blocks that you need:
+
+   ```laplacelib
+   parameters {
+     ...
+   }
+   model {
+     ...
+   }
+   ```
+
+   You can use `data`, `transformed data`, `parameters`, `transformed parameters`, `model`
+   and `generated quantities`, each of them once.
+
+4. **Put the blanks where they belong.** Write `$N` where the number of groups goes:
+
+   ```laplacelib
+   vector[$N] $name = ...
+   ```
+
+   With `height` and `P` filled in, this becomes `vector[P] height = ...`.
+
+5. **Use `${...}` to build longer names.** The template needs names such as `height_raw`
+   and `height_sd`. For those, put the blank in curly brackets and continue the name
+   after it:
+
+   ```laplacelib
+   ${name}_raw
+   ```
+
+   With `height` filled in, this becomes `height_raw`.
+
+   The curly brackets show where the blank ends. Without them, Laplace would look for a
+   blank called `$name_raw`. You can only build names from an `ident` blank.
+
+</Steps>
+
+### Calculations stay together
+
+You can fill an `expr` blank with a calculation, and it keeps its meaning. Suppose a
+template contains `2 * $k`, and someone fills in `1 + 2`. Laplace writes `2 * (1 + 2)`,
+with the brackets added, so the result is 6 and not 4.
+
+### Functions from your library
+
+A template can call the functions of its own library, including private ones. Write them
+without a prefix, as you would anywhere else in the library. The people who use your
+template do not have to know about them.
+
+## Two rules for writing templates
+
+Both rules make sure that a template works in every model, and not only in yours. Laplace
+checks them when a model that imports your library is compiled.
+
+**Every variable you declare needs a name from an `ident` blank.** Suppose your template
+declared a variable called just `scale`. The first `@use` would work, but a second one
+would declare `scale` again, and Stan does not allow that. So Laplace refuses:
+
+```
+error: template `varying` declares `scale` with a fixed name
+  --> groups.laplacelib:4:10
+  help: name it from an `ident` placeholder, as `${name}_scale` -- a fixed name would collide the second time this is used
+```
+
+The only exception is the counter of a `for` loop. You can call that `i`, as always.
+
+**You cannot use the model's variables directly.** Suppose your template said `vector[P]`
+instead of `vector[$N]`. It would only work in models that happen to have a `P`. Ask for
+it with a blank instead:
+
+```
+error: template `varying` refers to `P`, which it does not declare
+  --> groups.laplacelib:3:12
+  help: a template cannot reach for one of the model's own variables; pass `P` in as a placeholder instead
+```
+
+<Aside type="note">
+In these messages, Laplace calls a blank a **placeholder**. The real messages show the
+full path of the library file, which we have shortened here.
+</Aside>
+
+## When names clash
+
+If a template creates a name that your model already has, Laplace stops and shows you both
+places. Here, the model has its own `height_raw`:
+
+```
+error: `height_raw` is declared twice: once by pots.laplace:17, and again by `@use groups::varying(height, P, normal(50, 20), normal(0, 10))` at pots.laplace:5:1
+  help: give one of them a different name -- that is what the `ident` placeholder is for
+```
+
+Choose another name for one of them. The same happens if you use a template twice with the
+same name.
+
+## What you cannot do yet
+
+- **Templates only work in libraries.** You cannot write a `@template` in a model. If it
+  is just for you, make a small library in a folder next to your project.
+- **A template cannot use another template.**
+- **Sizes have to come first.** The pieces of a template go above your own code, so a
+  template that adds to the `data` block cannot use a size that you declare in `data`
+  yourself.
+
+## Template or function?
+
+Use a function when you can. Functions are simpler, and people already know them. Use a
+template when the code has to create new parameters or data, or when it belongs in more
+than one block.
+
+If you only need to repeat a few lines inside one block, there is a smaller tool for that:
+[statement macros](/language/macros/).

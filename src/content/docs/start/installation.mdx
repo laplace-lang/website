@@ -1,8 +1,234 @@
 ---
 title: "Installation"
-description: "Install the laplace compiler, the editor extension and the R interface."
+description: "How to install Laplace, and the tools you use together with it."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Draft planned={["Install script and prebuilt binaries (Linux, macOS, Windows)", "Arch Linux (AUR)", "Building from source with cargo", "Keeping up to date: laplace self-update", "VS Code extension", "R interface: cmdlaplacer", "CmdStan, for running models and library tests"]} />
+Laplace is a single program that you run in the terminal. It turns `.laplace` files into
+`.stan` files. To then run a model, you also need Stan.
+
+| | What it is for | Do you need it? |
+| --- | --- | --- |
+| [Laplace](#install-laplace) | Compiling your models | Yes |
+| [Stan](#install-stan) | Running your models | Yes, to get results |
+| [Editor extension](#add-laplace-to-your-editor) | Colours, completion and error messages while you type | Recommended |
+| [R package](#use-laplace-from-r) | Using Laplace from R | Only if you work in R |
+| [Sampler tool](#custom-samplers) | Trying other samplers | Only if you want to experiment |
+
+## Install Laplace
+
+<Tabs syncKey="os">
+<TabItem label="Linux and macOS">
+
+Copy this line into a terminal and press Enter:
+
+```sh
+curl -fsSL https://github.com/laplace-lang/laplace/releases/latest/download/install.sh | sh
+```
+
+It downloads the newest version, checks that the download is intact, and puts the program
+in the folder `~/.local/bin`. It changes nothing else on your computer, and you do not need
+administrator rights.
+
+</TabItem>
+<TabItem label="Windows">
+
+Open **Git Bash**, which comes with [Git for Windows](https://gitforwindows.org), and run:
+
+```sh
+curl -fsSL https://github.com/laplace-lang/laplace/releases/latest/download/install.sh | sh
+```
+
+It downloads the newest version, checks that the download is intact, and puts `laplace.exe`
+in the folder `.local\bin` inside your user folder.
+
+If you use WSL, follow the instructions for Linux instead.
+
+</TabItem>
+<TabItem label="From source">
+
+If there is no ready-made version for your computer, you can build Laplace yourself. You
+need [Rust](https://rustup.rs) for this:
+
+```sh
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace
+```
+
+</TabItem>
+</Tabs>
+
+### Check that it works
+
+```sh
+laplace --version
+```
+
+```
+laplace 0.7.0
+```
+
+If you see a version number, you are done with this step.
+
+### If the command is not found
+
+Your terminal does not know the folder yet. The installer tells you this with a line that
+starts with `note:`. To fix it, add the folder to your `PATH`, which is the list of folders
+where the terminal looks for programs:
+
+<Tabs>
+<TabItem label="bash">
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
+
+</TabItem>
+<TabItem label="zsh (macOS)">
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+</TabItem>
+</Tabs>
+
+Then close the terminal, open a new one, and try again.
+
+## Install Stan
+
+Laplace can compile models without Stan, but you need Stan to run them. If you already use
+Stan, you can skip this step.
+
+<Tabs syncKey="language">
+<TabItem label="R">
+
+```r
+install.packages(
+  "cmdstanr",
+  repos = c("https://stan-dev.r-universe.dev", getOption("repos"))
+)
+cmdstanr::install_cmdstan()
+```
+
+If something goes wrong, see the
+[cmdstanr guide](https://mc-stan.org/cmdstanr/articles/cmdstanr.html).
+
+</TabItem>
+<TabItem label="Python">
+
+```sh
+pip install cmdstanpy
+install_cmdstan
+```
+
+If something goes wrong, see the
+[CmdStanPy guide](https://mc-stan.org/cmdstanpy/installation.html).
+
+</TabItem>
+</Tabs>
+
+<Aside type="tip">
+Laplace can ask Stan to check a model right after compiling it, with
+`laplace build --validate`. For this it has to find `stanc`, Stan's compiler. If it does not,
+tell it where `stanc` is. Change the version number to the one you have:
+
+```sh
+export LAPLACE_STANC="$HOME/.cmdstan/cmdstan-2.39.0/bin/stanc"
+```
+</Aside>
+
+## Add Laplace to your editor
+
+There is an extension called **Laplace Language Support**. It colours your code, completes
+names, shows the description of a function when you point at it, and marks mistakes as you
+type.
+
+1. **Install the extension.**
+   - In **Positron**, **VSCodium** and other editors that use Open VSX: open the extensions
+     panel, search for "Laplace Language Support" and click *Install*.
+   - In **VS Code**: the extension is not in Microsoft's store yet. Download it from
+     [its Open VSX page](https://open-vsx.org/extension/laplace-lang/laplace-lang), then
+     choose *Install from VSIX...* in the menu of the extensions panel.
+
+2. **Install the language server.** This is the program behind the extension that
+   understands your code. You need [Rust](https://rustup.rs) to build it:
+
+   ```sh
+   cargo install --locked --git https://github.com/laplace-lang/laplace_tools laplace-lsp
+   ```
+
+Without the second step you still get the colours, but not the rest.
+
+## Use Laplace from R
+
+The R package `cmdlaplacer` compiles a `.laplace` file and hands it to `cmdstanr`, all in
+one step:
+
+```r
+install.packages("remotes")
+remotes::install_github("laplace-lang/cmdlaplacer")
+```
+
+You can then write:
+
+```r
+library(cmdlaplacer)
+
+model <- laplace_model("beans.laplace")
+fit <- model$sample(data = my_data)
+```
+
+`model` is an ordinary `cmdstanr` model, so everything you know about `cmdstanr` works as
+before. You still need Laplace and `cmdstanr` themselves, from the steps above.
+
+[cmdlaplacer](/tooling/cmdlaplacer/) describes everything that the package can do.
+
+In Python you do not need an extra package. Compile the model with `laplace build`, and
+open the resulting `.stan` file with CmdStanPy: see [Laplace from Python](/tooling/python/).
+
+## Custom samplers
+
+<Aside type="note">
+This part is optional and experimental. If you are new to Laplace, skip it.
+</Aside>
+
+[Custom samplers](/lapis/why/) need a second program, `laplace-sample`. It should have
+the same version as Laplace. For now you have to build it yourself, with
+[Rust](https://rustup.rs):
+
+```sh
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace-sample
+```
+
+## Update Laplace
+
+Laplace never looks for updates by itself. To see if there is a new version:
+
+```sh
+laplace self-update --check
+```
+
+To install it:
+
+```sh
+laplace self-update
+```
+
+If something goes wrong during an update, your old version stays in place. You can also go
+back to an earlier version, for example with `laplace self-update --version 0.4.0`.
+
+## Remove Laplace
+
+Delete the program, and the folder where it keeps downloaded libraries:
+
+```sh
+rm ~/.local/bin/laplace
+rm -r ~/.laplace
+```
+
+Your own projects are not touched, and the compiled `.stan` files in them keep working.
+
+## Next step
+
+Everything is ready. Now let us build [your first model](/start/first-model/).

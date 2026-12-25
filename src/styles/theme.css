@@ -59,6 +59,33 @@ h1#_top {
 /* Landing page: soft violet glow behind the calligraphic L */
 .hero {
 	position: relative;
+	isolation: isolate;
+}
+/* Behind it, three Laplace densities with their peak at the L
+   (drawn by scripts/laplace-density.py) */
+.hero::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	inset-block: 0;
+	left: 50%;
+	width: 100vw;
+	transform: translateX(-50%);
+	background: url('../assets/laplace-density.svg') 50% 0 / 90rem 23rem no-repeat;
+	pointer-events: none;
+}
+:root[data-theme='light'] .hero::before {
+	background-image: url('../assets/laplace-density-light.svg');
+}
+@media (min-width: 50rem) {
+	/* The L is in the right column */
+	.hero::before {
+		background-position: calc(50% + min(22rem, 31vw)) 100%;
+		background-size: min(240rem, 250vw) 100%;
+	}
+}
+[data-has-hero] .page {
+	overflow-x: clip;
 }
 .hero > img {
 	filter: drop-shadow(0 0 3.5rem var(--lp-glow));
@@ -70,6 +97,24 @@ h1#_top {
 }
 [data-has-hero] .header {
 	background-color: transparent;
+}
+/* "Laplace" on the main page, with the calligraphic L of the logo */
+.hero .wordmark {
+	white-space: nowrap;
+}
+.hero .wordmark svg {
+	display: inline-block;
+	height: 0.95em;
+	width: auto;
+	margin-inline-end: 0.04em;
+	vertical-align: -0.06em;
+	fill: #b18cf2;
+	stroke: #b18cf2;
+	stroke-width: 14;
+}
+:root[data-theme='light'] .hero .wordmark svg {
+	fill: #62239b;
+	stroke: #62239b;
 }
 .hero .tagline {
 	color: var(--sl-color-gray-2);
@@ -106,4 +151,19 @@ h1#_top {
 	background-color: #6d28d9;
 	border-color: #6d28d9;
 	color: #ffffff;
+}
+
+/* Show code exactly as typed: no ligatures merging `--`, `::` or `->` */
+code,
+pre,
+.expressive-code {
+	font-variant-ligatures: none;
+	font-feature-settings: 'calt' 0, 'liga' 0;
+}
+
+/* Short code in tables stays on one line; the other column wraps instead */
+@media (min-width: 40rem) {
+	.sl-markdown-content td code {
+		white-space: nowrap;
+	}
 }

@@ -1,0 +1,356 @@
+---
+title: "Populations"
+description: "Chains that learn from each other."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import PopulationMove from '../../../../components/PopulationMove.astro';
+
+Normally, each chain is alone. You start four of them, and none knows what the others are doing. We only compare them at the end.
+
+In a **population**, the chains help each other. Each one looks at where the others are, and uses this to decide where to go next. This idea is not part of Stan, and may be new to you. So this page begins
+with the idea, then shows an example, and explains the syntax and the mathematics after that.
+
+<Aside type="caution" title="Experimental">
+Populations are new, and the rules may still change.
+</Aside>
+
+## The idea
+
+Imagine that you are lost in the mountains in thick fog, and look for the places where the most people live. Alone, you can only feel the ground under your feet. That is how a normal chain works: it knows the
+density and the gradient at its own position.
+
+Now imagine 20 people with radios. You hear: "I am in a village, 10 km north of my friend, who is in a village too." You have never been to either of them. But you have learned something useful: in this area, **it can be a good idea to go 10 km north**.
+
+A population works like this. Each chain looks at two others, A and B, and takes **the step that leads from B to A**. Then it takes the same step from its own position:
+
+<PopulationMove />
+
+Look at what happens in the picture. The points lie on a slanted band. A random step in any direction would probably leave the band, and be rejected. But the arrow from B to A follows the band, because A and B are both on it. So the suggested point is on the band too.
+
+Nobody told the chain about the band. It is simply visible in the positions of the others:
+
+- Where the posterior is **wide**, the chains are far apart, so the steps are large.
+- Where it is **narrow**, they are close together, so the steps are small.
+- If there are **two peaks**, some chains are at one and some at the other. The difference between them is exactly the jump that leads from one peak to the other.
+
+This method is called **differential evolution**. It does not need the gradient at all.
+
+### Two words
+
+- A **member** is one chain of a population.
+- A **population** is a group of members that see each other.
+
+You normally run several populations at the same time. They do *not* see each other. You will see below why this matters.
+
+## An example
+
+In [Why custom samplers](/lapis/why/#an-example-with-two-peaks), we used a jump of size 10, because we knew that the two peaks were at 5 and −5. But usually, you do not know the distance.
+
+Here is the same model with the distance as data:
+
+```stan title="peaks.stan"
+data {
+  real d;
+}
+
+parameters {
+  real x;
+}
+
+model {
+  target += log_mix(0.7, normal_lpdf(x | d, 1), normal_lpdf(x | -d, 1));
+}
+```
+
+We need two files: a kernel that makes the step from the picture, and a sampler that uses it.
+
+### The kernel
+
+Laplace has no built-in kernel for populations yet. So here is one that you can copy. You do not have to understand it now. [Kernels for populations](/lapis/advanced/population/) explains how to write your own.
+
+```lapis title="evolve.lapis"
+kernel evolve uses population {
+  tuning {
+    real<lower=0> scale = 1 @adapt(step_size, target_accept = 0.25);
+  }
+  step {
+    // two different members of the other half
+    int a = discrete_range_rng(1, n_others);
+    int b = discrete_range_rng(1, n_others - 1);
+    if (b >= a) {
+      b += 1;
+    }
+    vector[dim] jump = col(others, a) - col(others, b);
+
+    // usually a part of the way, sometimes all of it
+    real gamma = scale * 2.38 / sqrt(2 * dim);
+    if (uniform_rng(0, 1) < 0.1) {
+      gamma = 1;
+    }
+
+    vector[dim] q_new = q + gamma * jump + 0.0001 * std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+In short: choose two other members at random (`a` and `b`), calculate the step from one to the other (`jump`), and suggest the point that this step leads to (`q_new`).
+
+In one of ten cases, it takes the whole step (`gamma = 1`), which is how it can change the peak. Otherwise, it takes a share of it that warmup has found to be good. The tiny random number at the end makes sure that every place can be reached.
+
+### The sampler
+
+```lapsampler title="group.lapsampler" {5-7}
+sampler group {
+  kernel {
+    rest : adapt(./evolve.lapis);
+  }
+  population {
+    size = 20;
+  }
+}
+```
+
+> "Move all parameters with the kernel in `evolve.lapis`, and let warmup tune it. Run the chains in groups of 20."
+
+Two things are new here:
+
+- **`./evolve.lapis`** is a kernel from a file of your own. The `./` means "in the same folder as this file". The brackets for the settings may be left out, if you do not change any.
+- **`population { size = 20; }`** makes the groups.
+
+### Running it
+
+The data file contains only the distance:
+
+```json title="data.json"
+{ "d": 5 }
+```
+
+```sh
+laplace sample peaks.stan --data data.json --sampler group.lapsampler --chains 8 --draws 5000 --seed 1
+```
+
+With a population, **`--chains` is the number of populations**. So this runs 8 populations with 20 members each, which is 160 chains.
+
+We compare this with the sampler from before, NUTS followed by a jump of size 10. First with the peaks at 5 and −5, then at 50 and −50. The files stay the same:
+
+| | Peaks at ±5: draws above 0 | Peaks at ±50: draws above 0 | Jumps at ±50 |
+| --- | --- | --- | --- |
+| NUTS and a jump of size 10 | 70% | 50% | 0 |
+| The population | 70% | 69% | 7,824 |
+| Correct | 70% | 70% | |
+
+With the peaks further apart, the fixed jump does not reach the other side any more. The population does not even notice the difference. The jump has the right length by itself, because the members *are* at both peaks.
+
+## The settings
+
+```lapsampler
+population {
+  size = 20;
+  adapt = shared;
+  init_jitter = 0.1;
+}
+```
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `size` | The number of members in each population, at least 6 | Must be given |
+| `adapt` | `shared`: all members of a population learn one common step size. `per_member`: each learns its own. | `shared` |
+| `init_jitter` | Only used if you give a starting point with `--init file.json`. See below. | 0.1 |
+
+### `size`: how many members?
+
+**At least twice as many as there are parameters in the block.** For 8 parameters, use 16 members or more.
+
+The reason is simple. All steps are differences between members. Three members can only show you two directions. If there are fewer members than parameters, then there are directions in which nobody ever moves, except by the tiny random number.
+Laplace warns you if there are not enough:
+
+```
+warning: population size 20 is less than 2 x the dimension of block `rest` (20)
+```
+
+### `adapt`: learning together
+
+With `shared`, each step of every member helps to find the step size. With 20 members, there is 20 times as much information, so warmup can be shorter. Use `per_member` only if you have a reason.
+
+Do not confuse this with the word [`adapt( ... )`](/lapis/combine/adapt/) in the `kernel` section. That one says *if* the kernel learns. This one says *who* learns together.
+
+### `init_jitter`: not all in the same place
+
+If all members started at the same point, all differences would be 0, and nobody could move. With the normal random start, this cannot happen.
+
+But if you give one starting point with `--init file.json`, each member gets this point plus a small random number between −`init_jitter` and `init_jitter` for each transformed parameter.
+
+## Populations and blocks
+
+Not all kernels in the file have to use the population. Here is [the model with 20 additional parameters](/lapis/combine/blocks/#an-example-where-it-matters) again:
+
+```lapsampler title="mixed.lapsampler"
+sampler mixed {
+  kernel {
+    block(x) : adapt(./evolve.lapis);
+    rest     : nuts();
+  }
+  population {
+    size = 20;
+  }
+}
+```
+
+`x` is moved with the help of the others. The other parameters are moved by NUTS, where each member works alone. This is a good combination: populations work best for **a few** difficult parameters, and NUTS is better for
+many ordinary ones.
+
+## Reading the results
+
+Each member writes its own file, with two numbers at the end: `peaks-3-12.csv` is member 12 of population 3.
+
+### Why you cannot use the normal R-hat
+
+R-hat and the effective sample size assume that the chains are **independent**. Between populations, this is true. But the members of one population follow each other. If 20 members agree, this may only mean that they went to the same wrong place together.
+
+So we have to compare **populations**, not members. The tool for this is **nested R-hat**. Let $B$ be the variance between the means of the populations, and $W$ the variance within the populations:
+
+$$
+\widehat{R}_{\text{nested}} = \sqrt{1 + \frac{B}{W}} .
+$$
+
+If all populations agree, $B$ is almost 0, and the result is almost 1. This looks like the normal R-hat, but the limit is much stricter than 1.01. With so many draws in each population, $B$ should be really small.
+
+In R, [`cmdlaplacer`](/start/installation/#use-laplace-from-r) calculates it for you, together with the right limit:
+
+```r
+library(cmdlaplacer)
+
+fit <- laplace_sample("peaks.stan", data = list(d = 5), sampler = "group.lapsampler",
+                      chains = 8, iter_sampling = 5000, seed = 1)
+laplace_population_summary(fit)
+```
+
+```
+  variable      mean        sd rhat_nested rhat_nested_limit rhat_nested_ok ess_population ess_members
+1     lp__ -2.035469 0.8121504    1.000166          1.000412           TRUE       27958.23    27688.06
+2        x  1.951925 4.7098597    1.000345          1.000514           TRUE       14907.65    16902.52
+```
+
+| Column | Meaning |
+| --- | --- |
+| `rhat_nested` | Nested R-hat |
+| `rhat_nested_limit` | It should be below this value. The limit depends on the length of the run. |
+| `rhat_nested_ok` | `TRUE` if it is |
+| `ess_population` | The effective sample size, calculated from whole populations. **This is the one to report.** |
+| `ess_members` | The same if the members were independent. It is usually too optimistic. |
+
+<Aside type="tip">
+Use at least 8 populations. With 2 or 3, nested R-hat may look good by accident.
+</Aside>
+
+## Why this gives the right answer
+
+This is a fair question. We said that a kernel must keep the posterior unchanged. But here, the step of one chain depends on the positions of the others, which are random too.
+
+The trick is to look at **all members at once**. Let $x_1, \dots, x_N$ be the positions of the $N$ members. We treat them as one large state, and want it to have the density
+
+$$
+\Pi(x_1, \dots, x_N) = \pi(x_1)\, \pi(x_2) \cdots \pi(x_N) .
+$$
+
+In words: each member has the correct distribution, and they are independent of each other. If our sampler keeps $\Pi$ unchanged, each member gives correct draws from $\pi$.
+
+**Two halves.** In each iteration, Laplace divides the members into two halves, $X$ and $Y$:
+
+1. All members of $X$ move. They only look at $Y$, and $Y$ stands still.
+2. Then all members of $Y$ move. They only look at $X$, with its new positions.
+
+In the picture above, these are the two kinds of points. Now look at step 1. Because $\Pi$ is a product, the distribution of a member of $X$, given everything else, is simply $\pi$. And since $Y$ stands still, the kernel of this member is a normal kernel with some fixed numbers
+in it. If it keeps $\pi$ unchanged **for every fixed $Y$**, then step 1 keeps $\Pi$ unchanged. This is exactly the argument for [blocks](/lapis/combine/blocks/#why-this-gives-the-right-answer), where the blocks are now groups of chains. Step 2
+works in the same way. $\square$
+
+If a member looked at others that move at the same time, the argument would fail. That is why there are two halves.
+
+**The correction.** It remains to show that our kernel keeps $\pi$ unchanged for a fixed $Y$. It suggests
+
+$$
+q' = q + \gamma\, (y_a - y_b) + \text{small noise} .
+$$
+
+To come back from $q'$ to $q$, we need the same step in the other direction, $\gamma\, (y_b - y_a)$. For this, the two members must be chosen in the opposite order, which is equally likely. So the suggestion is symmetric, and the
+correction is $c = 0$, as in the [random walk](/lapis/ideas/#the-simplest-kernel). This is why the kernel ends with `propose(q_new, 0)`.
+
+**Why 2.38?** If the members have the covariance matrix $\Sigma$, then the difference of two of them has the covariance $2 \Sigma$. So with $\gamma = 2.38 / \sqrt{2d}$, the step has the covariance
+
+$$
+\gamma^2 \cdot 2 \Sigma = \frac{2.38^2}{d}\, \Sigma ,
+$$
+
+which is known to be the best one for a random walk on a normal posterior with many parameters. The setting `scale` then corrects this value during warmup.
+
+## Remembering earlier points: `shared_archive`
+
+With few members, there are only few different steps. Instead of more members, you can give the population a **memory**. It collects earlier positions, and the members choose their two points from there:
+
+```lapsampler title="archive.lapsampler" {3,5-12}
+sampler archive {
+  kernel {
+    rest : adapt(./evolve_archive.lapis);
+  }
+  population {
+    size = 6;
+    shared_archive {
+      initial = 100;
+      thin = 10;
+      max = 1000;
+    }
+  }
+}
+```
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `initial` | How many points the archive has at the start. They are made from the starting points of the members. | 10 for each parameter in the block |
+| `thin` | Add the positions of all members after every 10th warmup step | 10 |
+| `max` | The largest number of points. If there are more, the oldest are removed. | 1000, and more for large blocks |
+
+If you want all defaults, write `shared_archive { }`.
+
+The kernel has to read the archive instead of the other members. In `evolve.lapis`, replace `others` by `shared_archive`, and `n_others` by `n_shared_archive`:
+
+```lapis {1,4-5,9}
+kernel evolve_archive uses population {
+  // tuning as before
+  step {
+    int a = discrete_range_rng(1, n_shared_archive);
+    int b = discrete_range_rng(1, n_shared_archive - 1);
+    if (b >= a) {
+      b += 1;
+    }
+    vector[dim] jump = col(shared_archive, a) - col(shared_archive, b);
+    // the rest as before
+  }
+}
+```
+
+On the model with peaks at ±50, this reaches 68% above 0 with only 6 members instead of 20, at 30% of the cost.
+
+**After warmup, the archive is frozen**, for the same reason as the step size: the kernel must not change any more while we sample. So warmup has to be long enough to fill it with good points.
+
+## When is it worth it?
+
+Populations are a special tool. NUTS is the better choice for most models.
+
+| Good for | Not good for |
+| --- | --- |
+| Several separate peaks | Many parameters in one block. Use at most about 10 or 20. |
+| Models whose gradient is expensive, inaccurate or not available, for example with differential equations | Models where NUTS already works |
+| Narrow, stretched posteriors with few parameters | Curved, banana-like shapes, where a straight step does not fit |
+
+Also think about the cost. 8 populations with 20 members are 160 chains, and each of them needs its own warmup.
+
+There is one more limit that you should know. A population can only jump between peaks that **its members have already found**. If all of them start on the same side, they do not know about the other one. So start them far apart, for example with `--init 10`.
+
+## Further reading
+
+- C. J. F. ter Braak (2006). *A Markov Chain Monte Carlo Version of the Genetic Algorithm Differential Evolution.* Statistics and Computing 16. This is the method on this page.
+- C. J. F. ter Braak and J. A. Vrugt (2008). *Differential Evolution Markov Chain with Snooker Updater and Fewer Chains.* Statistics and Computing 18. The version with an archive.
+- J. Goodman and J. Weare (2010). *Ensemble Samplers with Affine Invariance.* Communications in Applied Mathematics and Computational Science 5(1). A different way to learn from the others.
+- C. C. Margossian and others (2024). *Nested R-hat.* Bayesian Analysis. How to compare populations.

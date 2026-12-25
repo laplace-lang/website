@@ -1,17 +1,18 @@
 ---
 title: Laplace
-description: A package manager, namespaced imports and reusable model components for Stan. Compiles to plain, readable .stan.
+description: A modern probabilistic programming language, built on top of Stan. Packages, reusable model components and custom samplers, compiled to plain, readable .stan.
 template: splash
 hero:
-  title: Stan, with libraries.
-  tagline: Laplace adds a package manager, namespaced imports and reusable model components to Stan, and compiles to plain .stan you can read, commit and debug.
+  title: >-
+    <span class="sr-only">Laplace</span><span class="wordmark" aria-hidden="true"><svg viewBox="20 -716 648 749"><path transform="scale(1 -1)" d="M62 -22T47 -22T32 -11Q32 -1 56 24T83 55Q113 96 138 172T180 320T234 473T323 609Q364 649 419 677T531 705Q559 705 578 696T604 671T615 645T618 623V611Q618 582 615 571T598 548Q581 531 558 520T518 509Q503 509 503 520Q503 523 505 536T507 560Q507 590 494 610T452 630Q423 630 410 617Q367 578 333 492T271 301T233 170Q211 123 204 112L198 103L224 102Q281 102 369 79T509 52H523Q535 64 544 87T579 128Q616 152 641 152Q656 152 656 142Q656 101 588 40T433 -22Q381 -22 289 1T156 28L141 29L131 20Q111 0 87 -11Z"/></svg>aplace</span>
+  tagline: A modern probabilistic programming language, built on top of Stan. With packages, reusable model components and your own samplers. It compiles to plain .stan that you can read, commit and debug.
   image:
     dark: ../../assets/calligraphic-l.svg
     light: ../../assets/calligraphic-l-light.svg
     alt: The calligraphic L of Laplace
   actions:
     - text: Get started
-      link: /start/overview/
+      link: /start/philosophy/
       icon: right-arrow
     - text: Coming from Stan?
       link: /start/for-stan-users/
@@ -28,12 +29,12 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 <TabItem label="model.laplace">
 ```laplace
 library {
-  import gps
+  import gaussian_process
 }
 
 data {
   int<lower=1> N;
-  vector[N] x;
+  array[N] real x;
   vector[N] y;
 }
 
@@ -44,26 +45,29 @@ parameters {
 }
 
 model {
-  matrix[N, N] K = gps::rbf_cov(x, alpha, rho) + diag_matrix(rep_vector(square(sigma), N));
+  matrix[N, N] K = gaussian_process::rbf_cov(x, alpha, rho);
   alpha ~ normal(0, 1);
-  rho ~ normal(0, 1);
+  rho ~ inv_gamma(5, 5);
   sigma ~ normal(0, 1);
-  y ~ multi_normal(rep_vector(0, N), K);
+  y ~ gaussian_process::marginal_normal(rep_vector(0, N), K, sigma);
 }
 ```
 </TabItem>
 <TabItem label="build/model.stan (excerpt)">
 ```stan
 model {
-  matrix[N, N] K = gps__rbf_cov(x, alpha, rho) + diag_matrix(rep_vector(square(sigma), N));
+  matrix[N, N] K = gaussian_process__rbf_cov(x, alpha, rho);
   alpha ~ normal(0, 1);
-  rho ~ normal(0, 1);
+  rho ~ inv_gamma(5, 5);
   sigma ~ normal(0, 1);
-  y ~ multi_normal(rep_vector(0, N), K);
+  y ~ gaussian_process__marginal_normal(rep_vector(0, N), K, sigma);
 }
 ```
 </TabItem>
 </Tabs>
+
+[`gaussian_process`](/libraries/official/gaussian-process/) is an official library. One command adds it to
+your project: `laplace add gaussian_process`.
 
 <CardGrid>
 	<Card title="A package manager for Stan" icon="seti:config">
@@ -87,7 +91,7 @@ model {
 		packages must cover every public function.
 	</Card>
 	<Card title="Custom samplers" icon="rocket">
-		LapKernel describes samplers declaratively, with a CPU backend and
-		an optional JAX backend.
+		Combine samplers in a short file, or write your own kernel in Lapis,
+		a small Stan-like language. Runs on the CPU or, with JAX, on a GPU.
 	</Card>
 </CardGrid>

@@ -1,8 +1,169 @@
 ---
 title: "Dependencies and versions"
-description: "Version ranges, the lockfile and how conflicts are resolved."
+description: "What version numbers mean, how Laplace chooses versions, and what to do when they clash."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Version ranges", "One version per package in every build", "Diamond dependencies and conflict errors", "The lockfile as a dependency graph", "Compiler version requirements"]} />
+A library that your project uses is called a **dependency**. Libraries can have dependencies too.
+Laplace takes care of all of them, and most of the time you do not have to think about it.
+
+This page is for when you want to know how it works, or when something does not fit together.
+
+## What a version number means
+
+A version has three numbers, such as `1.4.2`. Each has a meaning:
+
+| Number | Goes up when | Example |
+| --- | --- | --- |
+| **1**.4.2 (major) | Something changed that can break your model | A function has new arguments |
+| 1.**4**.2 (minor) | Something was added | A new function |
+| 1.4.**2** (patch) | Something was repaired | A mistake was corrected |
+
+So going from 1.4.2 to 1.5.0 should be safe, and going to 2.0.0 may need changes in your model.
+
+**Versions below 1.0 are different.** The library is still taking shape, so here the second number
+means that something can break. Going from 0.2.0 to 0.2.1 is safe, but 0.3.0 may not be.
+
+These rules are called [semantic versioning](https://semver.org). It is up to the author to follow
+them.
+
+## What you ask for
+
+When you add a library, Laplace writes a **range** into `laplace.toml`:
+
+```toml title="laplace.toml"
+[dependencies]
+curves = "^0.2.0"
+```
+
+The `^` means "this version, or a newer one that should not break anything". You can change the
+range by hand if you need to:
+
+| Range | Versions it accepts |
+| --- | --- |
+| `^1.4.0` | 1.4.0 and newer, but not 2.0 |
+| `^0.2.0` | 0.2.0 and newer, but not 0.3 |
+| `=0.2.0` | Only 0.2.0 |
+| `>=0.2, <0.5` | Everything from 0.2 up to, but not including, 0.5 |
+
+After a change by hand, run `laplace update curves` to apply it.
+
+## What you get
+
+`laplace.lock` records the exact version of every library. Here is a project that uses `growth`,
+which in turn uses `curves`:
+
+```toml title="laplace.lock"
+root = ["growth"]
+
+[[package]]
+name = "curves"
+version = "0.2.0"
+checksum = "sha256:6a57bd885fdad72ec8198e516d9a08ca18181ce32c995ea78c7d20d4d1e53546"
+source = "registry+https://github.com/laplace-lang/laplace-registry"
+fetch = "git+https://github.com/your-name/curves@3a3e2dd277362b32ddad42555cf75df4c970707a"
+dependencies = []
+
+[[package]]
+name = "growth"
+version = "0.2.0"
+checksum = "sha256:10a783deab2137f6cfde617179262cee6ce262341c4d811877aba17302eca0f5"
+source = "registry+https://github.com/laplace-lang/laplace-registry"
+fetch = "git+https://github.com/your-name/growth@4be73824e2c9a348d8023f5c9f953120843e013a"
+dependencies = ["curves"]
+```
+
+| Line | Meaning |
+| --- | --- |
+| `root` | The libraries that you added yourself. |
+| `version` | The exact version in use. |
+| `checksum` | A fingerprint of its files. If they change, Laplace notices. |
+| `source`, `fetch` | Where it came from. |
+| `dependencies` | The libraries that it uses. |
+
+You never have to edit this file. But it is worth keeping: with it, you can rebuild the same model
+years later.
+
+## One version of each library
+
+In a project, there is only ever **one version** of each library. If your model uses `curves`, and
+`growth` uses `curves` too, both get the same one.
+
+This is on purpose. Otherwise, two parts of your model could use two different versions of a
+function with the same name, and you would not notice.
+
+Laplace looks for the newest version that everyone accepts. Here, `growth` needs `curves` 0.2, so it
+does not matter that 0.3.0 is already out. If you ask for 0.2 as well, everything fits:
+
+```sh
+laplace add curves@0.2
+```
+
+```
+added curves@0.2.1
+```
+
+## When versions do not fit together
+
+Sometimes there is no version that everyone accepts. In the same project, asking for the newest
+`curves` fails:
+
+```sh
+laplace add curves
+```
+
+```
+error: cannot pick one version of `curves`:
+  `growth@0.2.0` requires `^0.2.0`
+  this project requires `^0.3.0`
+  available versions: 0.2.0, 0.2.1, 0.3.0
+```
+
+The message shows who asks for what. `growth` only works with 0.2, and you asked for 0.3.
+
+You have three options:
+
+1. **Use an older version yourself.** Here, `laplace add curves@0.2` solves it.
+2. **Look for a newer version of the other library.** Its author may have already updated it. Try
+   `laplace update growth`, or look at `laplace info growth`.
+3. **Ask the author** to support the new version, if there is none yet.
+
+Nothing has changed in your project when you see this message. You can continue to work with the
+versions you had.
+
+## When libraries need each other in a circle
+
+If `a` uses `b`, and `b` uses `a`, Laplace stops and shows you the circle. This can only happen to
+authors of libraries. The solution is to move the part that both need into a third library.
+
+## Versions that were taken back
+
+An author can take back a version that has a serious mistake. This is called **yanking**:
+
+- New projects do not get this version any more.
+- Projects that already use it continue to work, because nothing is deleted.
+
+`laplace info` shows such a version as `YANKED`. If you use one, it is a good idea to update.
+
+## When Laplace itself is too old
+
+A library can say which version of Laplace it needs. If yours is older, you see this:
+
+```
+error: /home/you/curves/laplace.toml requires laplace >=0.9, but this is laplace 0.7.0
+  help: update the compiler with `laplace self-update` (it prints the right command if laplace came from a package manager)
+```
+
+Run `laplace self-update`, and it should work.
+
+## Checking a project automatically
+
+If you test your project automatically, for example with GitHub Actions, use:
+
+```sh
+laplace install --locked
+```
+
+It does the same as `laplace install`, but fails if a library only exists on your own computer. So
+you find out before your colleagues do.

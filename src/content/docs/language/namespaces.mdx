@@ -1,8 +1,132 @@
 ---
 title: "Namespaces"
-description: "pkg::func() call sites and how they become unique Stan names."
+description: "How to call library functions, and why their names never clash."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["Calling pkg::func()", "Name mangling: pkg::func becomes pkg__func", "Why names stay unique across a whole build", "The reserved __ in names"]} />
+To call a function from a library, write the library's name, two colons, and the
+name of the function:
+
+```laplace
+curves::logistic(day, height, midpoint, speed)
+```
+
+Read it as "`logistic` from `curves`". Anyone reading your model can see where each
+function comes from.
+
+## Why the prefix is useful
+
+In Stan, all functions share one list of names. If you copy code from two places and
+both contain a `logistic` that takes the same kinds of arguments, Stan rejects the
+model. You have to rename one of them, and every call to it.
+
+In Laplace this is not a problem. Here `curves` has a `logistic`, and another library,
+`trees`, has a different one of its own:
+
+```laplace title="plants.laplace" {13-14}
+library {
+  import curves
+  import trees
+}
+
+data {
+  int<lower=1> N;
+  vector[N] time;
+}
+
+generated quantities {
+  // Two different functions with the same name
+  vector[N] bean = curves::logistic(time, 50, 20, 0.3);
+  vector[N] oak = trees::logistic(time, 2000, 40, 0.1);
+}
+```
+
+You can also write your own `logistic` in the model's `functions { }` block. Your own
+functions have no prefix, so you call that one as plain `logistic(...)`.
+
+## What it looks like in Stan
+
+Stan does not understand `::`, so Laplace replaces it with two underscores. This is
+how the two lines above look in the compiled file:
+
+```stan title="build/plants.stan"
+  vector[N] bean = curves__logistic(time, 50, 20, 0.3);
+  vector[N] oak = trees__logistic(time, 2000, 40, 0.1);
+```
+
+The functions themselves are renamed in the same way:
+
+```stan title="build/plants.stan"
+vector curves__logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(speed * (t - midpoint));
+}
+```
+
+These are the names you will see when Stan reports a problem. If an error mentions
+`curves__logistic`, look for `curves::logistic` in your model.
+
+## Distributions
+
+Stan lets you define your own distributions by giving a function a name that ends in
+`_lpdf` or `_lpmf`. Libraries can do this too. The `noise` library defines one called
+`robust`:
+
+```laplacelib title="noise.laplacelib"
+pub real robust_lpdf(vector y, vector mu, real sigma) {
+  return student_t_lpdf(y | 4, mu, sigma);
+}
+```
+
+Use it the way you would in Stan, with the prefix in front. Both of these work:
+
+```laplace
+model {
+  cm ~ noise::robust(mu, sigma);
+}
+```
+
+```laplace
+model {
+  target += noise::robust_lpdf(cm | mu, sigma);
+}
+```
+
+As always in Stan, leave out the `_lpdf` ending when you write `~`.
+
+## Names you cannot use
+
+Two underscores in a row are reserved for the names Laplace creates. If you use them
+in a name of your own, Laplace asks you to change it:
+
+```laplace
+data {
+  int plant__count;
+}
+```
+
+```
+error: `plant__count` contains `__`, which laplace reserves for generated names
+  --> beans.laplace:2:7
+  help: rename it with a single underscore (`plant_count`) -- laplace builds its own names with `__` (`pkg::func` compiles to `pkg__func`), so hand-written names may not use it
+```
+
+Because of this rule, a name of yours can never clash with one that Laplace made.
+
+## If something goes wrong
+
+**You misspelled the function.** Laplace tells you which library it looked in:
+
+```
+error: `curves::logistik(` is called, but `curves` defines no `logistik`
+```
+
+**You forgot the prefix.** If you write `logistic(...)` instead of
+`curves::logistic(...)`, Laplace does not complain, because it takes it for a function
+of your own or one built into Stan. Stan will then report that `logistic` does not
+exist. Add the prefix to fix it.
+
+<Aside type="caution">
+Do not put spaces around the colons. `curves::logistic(...)` works, and
+`curves :: logistic(...)` is an error: "has spaces around `::`, so it is not read as a call".
+</Aside>

@@ -1,0 +1,79 @@
+---
+// The stretch move, for lapis/advanced/population.mdx.
+const o = [170, 175];
+const q = [350, 105];
+const at = (z: number) => [o[0] + z * (q[0] - o[0]), o[1] + z * (q[1] - o[1])];
+const near = at(0.5);
+const far = at(2);
+const next = at(1.55);
+---
+
+<figure class="stretch not-content">
+	<svg viewBox="0 0 640 235" role="img" aria-label="A line starts at the other member and goes through the current point q. The new point lies on the same line, between half the distance and twice the distance from the other member.">
+		<line x1={o[0]} y1={o[1]} x2={near[0]} y2={near[1]} class="thin" />
+		<line x1={near[0]} y1={near[1]} x2={far[0]} y2={far[1]} class="range" />
+		<circle cx={o[0]} cy={o[1]} r="7" class="other" />
+		<circle cx={q[0]} cy={q[1]} r="7" class="now" />
+		<circle cx={next[0]} cy={next[1]} r="7" class="next" />
+		<text x={o[0]} y={o[1] + 28} text-anchor="middle">other</text>
+		<text x={q[0] + 4} y={q[1] + 30} text-anchor="middle">q (z = 1)</text>
+		<text x={next[0] + 6} y={next[1] + 30} text-anchor="middle">q_new</text>
+		<text x={near[0] + 2} y={near[1] + 28} text-anchor="middle" class="soft">z = 0.5</text>
+		<text x={far[0] + 10} y={far[1] + 26} text-anchor="middle" class="soft">z = 2</text>
+	</svg>
+	<figcaption>The new point is somewhere on the thick part of the line.</figcaption>
+</figure>
+
+<style>
+	.stretch {
+		--mark: #8b5cf6;
+		margin: 1.5rem 0;
+	}
+	:global([data-theme='light']) .stretch {
+		--mark: #6d28d9;
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.thin {
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.range {
+		stroke: var(--mark);
+		stroke-width: 5;
+		stroke-linecap: round;
+		opacity: 0.45;
+	}
+	.other {
+		fill: var(--sl-color-gray-2);
+	}
+	.now {
+		fill: var(--sl-color-bg);
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	.next {
+		fill: var(--mark);
+		stroke: var(--sl-color-bg);
+		stroke-width: 2;
+	}
+	text {
+		fill: var(--sl-color-white);
+		font-size: 14px;
+		font-weight: 600;
+	}
+	.soft {
+		fill: var(--sl-color-gray-3);
+		font-weight: 400;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+</style>

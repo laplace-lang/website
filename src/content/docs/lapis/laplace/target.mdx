@@ -1,0 +1,276 @@
+---
+title: "The parts of a target"
+description: "How a .lapsampler file describes a model, what each part does, and how to work with several models."
+---
+
+import { Aside, FileTree } from '@astrojs/starlight/components';
+
+So far in this section, the model came from Stan, and Lapis only supplied the sampler. But you can write
+the **model** in Lapis too. Laplace then does not need Stan at all: it runs the model and the sampler
+together, as one program, on the [JAX backend](/backends/jax/).
+
+A model written like this is called a **target**. (The "target" is the posterior that the sampler aims at.)
+If you have not seen one yet, start with [the first example](/backends/target/): it is a complete model in two
+small files. The pages here explain every part of it in detail:
+
+1. **The parts of a target** (this page): what goes where, and how to have several models.
+2. [Data and parameters](/lapis/laplace/data/): everything that you can declare.
+3. [The log density function](/lapis/laplace/function/): how to write the model itself.
+4. [Model packages](/lapis/laplace/packages/): sharing a model with others.
+
+## Two files, two jobs
+
+<FileTree>
+
+- growthcurve/
+  - beans.lapis the calculation: one or more functions
+  - beans.lapsampler the description: data, parameters, sampler
+  - plant.json the numbers
+
+</FileTree>
+
+Stan keeps everything in one file. Here it is split:
+
+- The **`.lapis` file** says how to calculate the log density. It is ordinary functions. It does not know
+  where the numbers come from, or which sampler is used.
+- The **`.lapsampler` file** says what the data and the parameters are, which function to call, and which
+  sampler to use.
+
+The advantage: the function can be tested, shared and used again, and you can change the sampler without
+touching the model.
+
+## The anatomy
+
+```lapsampler title="beans.lapsampler"
+sampler beans {
+  target {
+    data {
+      int<lower=1> N;
+      vector[N] day;
+      vector[N] cm;
+    }
+    parameters {
+      real<lower=0> height;
+      real<lower=0> midpoint;
+      real<lower=0> speed;
+      real<lower=0> sigma;
+    }
+    log_density = ./beans.lapis::beans(day, cm, height, midpoint, speed, sigma);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+| Part | What it says | How many |
+| --- | --- | --- |
+| `sampler beans { }` | The name of the whole thing. The result files are named after the file, not after this. | exactly 1 |
+| `target { }` | "The model is written here, and not in Stan." | 1 |
+| `data { }` | What the data file contains. May be left out if there is no data. | 0 or 1 |
+| `parameters { }` | What the sampler draws | 1 |
+| `log_density = ...;` | Which function calculates the model, and what it gets | 1 |
+| `kernel { }` | Which sampler moves the parameters | 1, with one line |
+
+You can also add `warmup { iterations = 2000; }` and `draws { iterations = 10000; thin = 5; }`, as in
+[any sampler file](/lapis/combine/first/). If the model or the kernel comes from a package, a
+`library { }` block at the top imports it.
+
+### Reading the `log_density` line
+
+```lapsampler
+log_density = ./beans.lapis::beans(day, cm, height, midpoint, speed, sigma);
+```
+
+Piece by piece:
+
+| Piece | Meaning |
+| --- | --- |
+| `./beans.lapis` | The file, seen from the folder of the `.lapsampler` file |
+| `::` | "from it, take" |
+| `beans` | the function |
+| `(day, cm, ...)` | The data and parameters that it gets |
+
+For a function from a [package](/lapis/laplace/packages/), the name of the package stands in front of the
+`::`, for example `growth::growth_curve(...)`. The name of the function alone is not enough:
+
+```
+beans.lapsampler:14:5: say where `beans` is defined: `./file.lapis::beans(...)` for a local file, or `package::beans(...)` for an imported package
+```
+
+**Only names** may stand in the brackets: no numbers, and no calculations such as `2 * cm`. Those belong in
+the function.
+
+**The types must fit.** Laplace compares each name with the argument of the function:
+
+```
+beans.lapsampler:14:5: `height` is a real, but `beans` takes a vector as `cm`
+beans.lapsampler:14:5: `cm` is a vector, but `beans` takes a real as `height`
+```
+
+<Aside type="caution" title="The order counts, not the names">
+The arguments are matched **by position**, as in any function call. If you swap two arguments of the same type,
+for example `midpoint` and `height`, nothing complains, and the model is wrong. Use the same names in the function
+as in the target, and the same order. Then a mistake is easy to see.
+</Aside>
+
+**You do not have to pass everything.** `N` is not passed above: the function does not need it, because it can ask
+a vector for its length. But a *parameter* that is not passed is almost certainly a mistake, so you get a warning:
+
+```
+warning: beans.lapsampler:12:7: parameter `sigma` is not passed to the log density, so nothing constrains it: its draws wander without bound
+```
+
+## Can I have several targets?
+
+**Not in one file.** One sampler file describes one posterior, and one posterior has one log density. If you write
+a second `target { }`, or a second `log_density`, Laplace stops:
+
+```
+beans.lapsampler:16:3: duplicate `target` block
+```
+
+```
+beans.lapsampler:15:5: `log_density` is given twice in `target { }`
+```
+
+But this is less of a limit than it sounds. There are three things you may want to do, and each has its own answer.
+
+### A log density with several parts
+
+You want to keep the prior and the likelihood apart, or build a model out of pieces. That is the job of **functions**.
+Write one for each part, and add them up in one last function, which is the one you name in the target:
+
+```lapis title="beans.lapis"
+functions {
+  vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+
+  real prior(real height, real midpoint, real speed, real sigma) {
+    return normal_lpdf(height | 50, 20)
+         + normal_lpdf(midpoint | 20, 10)
+         + normal_lpdf(speed | 0, 1)
+         + normal_lpdf(sigma | 0, 5);
+  }
+
+  real beans(vector day, vector cm, real height, real midpoint,
+             real speed, real sigma) {
+    return prior(height, midpoint, speed, sigma)
+         + normal_lpdf(cm | logistic(day, height, midpoint, speed), sigma);
+  }
+}
+```
+
+(There is one exception, where the target itself names two functions: with [batches of data](/backends/batches/), it has a
+`log_prior` and a `log_likelihood`.)
+
+### Several models for the same data
+
+You want to compare two models. Write **one sampler file for each**. Both can use the same `.lapis` file, so nothing
+is written twice. Here we add a second growth curve, the Gompertz curve, which slows down more gradually:
+
+```lapis title="beans.lapis" {4-12}
+functions {
+  // logistic(), prior() and beans() from above, and:
+
+  vector gompertz(vector t, real height, real midpoint, real speed) {
+    return height * exp(-exp(-speed * (t - midpoint)));
+  }
+
+  real beans_gompertz(vector day, vector cm, real height, real midpoint,
+                      real speed, real sigma) {
+    return prior(height, midpoint, speed, sigma)
+         + normal_lpdf(cm | gompertz(day, height, midpoint, speed), sigma);
+  }
+}
+```
+
+The second sampler file is a copy of the first. Only one line is different:
+
+```lapsampler title="gompertz.lapsampler"
+log_density = ./beans.lapis::beans_gompertz(day, cm, height, midpoint, speed, sigma);
+```
+
+```sh
+laplace sample --sampler beans.lapsampler --backend jax --data plant.json \
+  --chains 8 --warmup 4000 --draws 20000 --seed 1
+laplace sample --sampler gompertz.lapsampler --backend jax --data plant.json \
+  --chains 8 --warmup 4000 --draws 20000 --seed 1
+```
+
+The results are named after the sampler files (`beans-1.csv`, `gompertz-1.csv`, ...), so they do not overwrite each other.
+
+Here is what they found, for the same 13 measurements:
+
+| | `beans` (S-shaped) | `beans_gompertz` |
+| --- | --- | --- |
+| `height` | 48.3 ± 0.6 | 50.5 ± 1.4 |
+| `midpoint` | 18.0 ± 0.2 | 15.7 ± 0.4 |
+| `sigma`, the typical distance from the curve | 0.99 ± 0.26 | 1.56 ± 0.41 |
+
+(8 chains, 4,000 warmup steps and 20,000 draws each. With the default of 1,000 warmup steps, both runs ended with a warning that the chains had not mixed.)
+
+The measurements lie closer to the S-shaped curve.
+
+### The same model with several samplers
+
+You want to see which sampler works best. Again, write one sampler file for each. The `target { }` is the same, and
+only the line in `kernel { }` changes:
+
+```lapsampler title="beans_walk.lapsampler"
+kernel {
+  rest : adapt(./walk.lapis());
+}
+```
+
+(The built-in samplers learn their step size by themselves here. Your own kernel only does it [inside `adapt(...)`](/lapis/combine/adapt/).)
+
+You have to copy the `target { }` block: a sampler file cannot include another one yet. If that bothers you, put the function
+in a [package](/lapis/laplace/packages/). Then each copy is only the declarations and one line.
+
+## Which samplers can it use?
+
+| In `kernel { }` | Works with a target? |
+| --- | --- |
+| `rest : mala();` or `rest : rwm();` | Yes |
+| `rest : sgld();` or `rest : sghmc();` | Yes, with [batches of data](/backends/batches/) |
+| `rest : adapt(./mine.lapis());` | Yes, if the kernel is [marked `: jax`](/backends/jax/#marking-a-kernel-for-jax) |
+| `rest : adapt(package::kernel());` | Yes, if the kernel is marked `: jax` |
+| `rest : nuts();` or `rest : hmc();` | Not yet |
+| `block(...) : ...`, `seq(...)`, `mix(...)`, `repeat(...)` | Not yet |
+
+`population { }` and `init { optimize(...); }` do not work with a target yet either. For all of these, write the model in
+Stan: see [Stan on Lapis](/lapis/stan/run/).
+
+## Checking and running
+
+`laplace sampler check` reads both files, and checks that they fit together. It needs no data and takes no time, so run it
+after every change:
+
+```sh
+laplace sampler check beans.lapsampler
+```
+
+```
+ok: beans.lapsampler (1 kernel line(s); kernels resolve, settings and adapt() contracts check)
+target: log_density = beans(...), 3 data and 4 parameter declaration(s); runs with --backend jax
+```
+
+To run it, you name the sampler file, but **no model file**, because the target is the model:
+
+```sh
+laplace sample --sampler beans.lapsampler --backend jax --data plant.json
+```
+
+If you give a model as well, Laplace does not know which of the two you mean:
+
+```
+error: beans.lapsampler has a `target { }`, so it is the target: give a model or --target, or a .lapsampler with a target, not both
+```
+
+And if you forget `--backend jax`:
+
+```
+error: beans.lapsampler has a `target { }`, which runs on the JAX backend only in this release (the CPU backend has no automatic differentiation). help: add --backend jax (JAX also runs on a CPU)
+```

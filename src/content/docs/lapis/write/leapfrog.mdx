@@ -1,0 +1,177 @@
+---
+title: "Following a path: leapfrog"
+description: "Writing your own Hamiltonian Monte Carlo kernel."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LeapfrogPath from '../../../../components/LeapfrogPath.astro';
+
+A random walk takes one small step, and then asks whether it was good. **Hamiltonian Monte Carlo** (HMC) travels a long way first, and asks only once, at the end. NUTS works like this, too.
+
+The difficult part is the way itself. Laplace does it for you, with the function **`leapfrog`**. So your own HMC kernel has only a few lines.
+
+## The idea
+
+Turn the posterior upside down: what was a hill is now a valley. Put a ball at the current position, and give it a push in a random direction. It rolls through the valley, along a curve. After some time, we stop it. That is the new point.
+
+<LeapfrogPath />
+
+The ball stays in the valley by itself, because the sides push it back. That is why the new point can be far away and still be plausible.
+
+Two values describe the ball: its position $q$, and its **momentum** $p$, which is how fast it moves in each direction. Its total energy is
+
+$$
+H(q, p) = -\ell(q) + \tfrac{1}{2} \sum_i p_i^2 .
+$$
+
+The first part is the height in the valley, and the second is the energy of the movement. While the ball rolls, one turns into the other, but their sum stays the same.
+
+A computer cannot follow the curve exactly. It takes short straight pieces, as you see in the picture. The leapfrog method is a clever way to do this. For each piece:
+
+1. change the momentum by half a step: $\; p \leftarrow p + \tfrac{\varepsilon}{2} \nabla \ell(q)$
+2. move with this momentum: $\; q \leftarrow q + \varepsilon\, p$
+3. change the momentum by another half step: $\; p \leftarrow p + \tfrac{\varepsilon}{2} \nabla \ell(q)$
+
+(The name comes from the children's game. Position and momentum take turns jumping over each other.)
+
+## A complete kernel
+
+```lapis title="my_hmc.lapis" {7-9}
+kernel my_hmc {
+  tuning {
+    real<lower=0> eps = 0.5;
+    int<lower=1> steps = 10;
+  }
+  step {
+    vector[dim] p = std_normal_rng(dim);
+    (vector[dim] q_new, vector[dim] p_new, real lp_new, vector[dim] grad_new)
+      = leapfrog(q, p, eps, steps, rep_vector(1, dim));
+
+    real c = 0.5 * dot_self(p) - 0.5 * dot_self(p_new);
+    propose(q_new, c);
+  }
+}
+```
+
+The step has three parts.
+
+**1. The push.** `p` is a random direction and speed. It is new in every step.
+
+**2. The path.** `leapfrog` needs five things, and gives back four:
+
+| You give | Meaning |
+| --- | --- |
+| `q` | Where the path starts |
+| `p` | The push |
+| `eps` | The length of each piece |
+| `steps` | How many pieces |
+| `rep_vector(1, dim)` | The metric. If you do not have one, use a vector of ones. |
+
+| You get | Meaning |
+| --- | --- |
+| `q_new` | Where the path ends |
+| `p_new` | The momentum at the end |
+| `lp_new` | The log density there |
+| `grad_new` | The gradient there |
+
+You have to name all four, even if you do not need the last two.
+
+**3. The correction.** `dot_self(p)` is the sum of the squares, $\sum_i p_i^2$. So `c` is the energy of the movement at the start, minus the same at the end.
+
+### Where the correction comes from
+
+The correct rule for HMC is to accept with probability
+
+$$
+\alpha = \min\!\big(1,\; e^{H(q, p) - H(q', p')}\big) .
+$$
+
+Insert the definition of $H$, and sort the terms:
+
+$$
+H(q, p) - H(q', p') = \underbrace{\ell(q') - \ell(q)}_{\text{added by } \texttt{propose}} + \underbrace{\tfrac{1}{2} \sum_i p_i^2 - \tfrac{1}{2} \sum_i p_i'^2}_{c} .
+$$
+
+The first part is what `propose` calculates anyway. The second is our `c`.
+
+Why is this rule enough? Two properties of the leapfrog method make it work:
+
+- **It can be reversed.** Turn the momentum around at the end, take the same number of steps, and you arrive exactly at the start. So the way back is as likely as the way there.
+- **It keeps volumes.** A small region of points is moved and bent, but never becomes larger or smaller. So no further correction is needed.
+
+If the path were exact, $H$ would not change, and every point would be accepted. The accept-or-reject step only repairs the small error of the straight pieces.
+
+## Choosing the two settings
+
+### `eps`: the length of the pieces
+
+Long pieces are cheap, but not exact. We tried several values for 10 independent standard normal parameters, with 5 steps each:
+
+| `eps` | Accepted |
+| --- | --- |
+| 0.1 | 99.9% |
+| 1 | 70% |
+| 1.5 | 30% |
+| 2.1 | 0% |
+
+Above 2, the path does not follow the curve any more. It flies away, and gets faster with each piece. This limit is not a coincidence: for a normal distribution with standard deviation $\sigma$, the leapfrog method is only stable for $\varepsilon < 2 \sigma$. So the **narrowest** parameter
+decides.
+
+You do not have to find the value by hand. `@adapt(step_size, target_accept = 0.8)` does it, as on the [previous pages](/lapis/write/adapt/).
+
+### `steps`: the length of the path
+
+More steps bring you further, but each one costs a gradient. So is more always better? Look at this table, for the same model with `eps = 0.5` and 20,000 draws:
+
+| `steps` | Effective draws | per 1,000 gradients |
+| --- | --- | --- |
+| 1 | 1,248 | 62 |
+| 3 | 15,719 | 262 |
+| 6 | 86,021 | 716 |
+| 10 | 9,051 | 45 |
+| 12 | **123** | **0.5** |
+| 20 | 86,021 | 215 |
+
+With 12 steps, the result is terrible. What happened? The ball rolls through the valley, up the other side, and **back to where it started**. For a standard normal distribution, one round takes exactly $2\pi \approx 6.28$. With 12 steps of 0.5, the length is 6. So the chain works hard, and hardly moves.
+
+(With 6 or 20 steps, it stops almost exactly on the opposite side. This gives more effective draws than real ones.)
+
+## A better version
+
+In a real model, you do not know how long one round takes. The solution is to choose the number of steps **at random** each time. Then it cannot always be the wrong one. We also let warmup find the step size and the scale:
+
+```lapis title="my_hmc.lapis" {3-4,8}
+kernel my_hmc {
+  tuning {
+    real<lower=0> eps = 0.5 @adapt(step_size, target_accept = 0.8);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    int<lower=1> steps = 10;
+  }
+  step {
+    int n = discrete_range_rng(1, 2 * steps - 1);
+    vector[dim] p = std_normal_rng(dim) ./ sqrt(m);
+    (vector[dim] q_new, vector[dim] p_new, real lp_new, vector[dim] grad_new)
+      = leapfrog(q, p, eps, n, m);
+
+    real c = 0.5 * sum(m .* square(p)) - 0.5 * sum(m .* square(p_new));
+    propose(q_new, c);
+  }
+}
+```
+
+What has changed:
+
+- **`n`** is a random number of steps, from 1 to 19 if `steps` is 10. On average, it is 10.
+- **The metric `m`** appears in three places: the push is divided by `sqrt(m)`, `leapfrog` gets `m`, and the energy is $\tfrac{1}{2} \sum_i m_i p_i^2$. Always change all three together.
+
+With `steps = 13`, where a fixed length gave only 334 effective draws, this version gives 17,169.
+
+This is almost exactly how the built-in [`hmc`](/lapis/use/built-in/#hmc) works. NUTS goes one step further: it watches the path, and stops when it begins to turn back.
+
+<Aside type="note">
+Is it still correct if the number of steps is random? Yes. For each fixed number, the kernel is correct. Choosing one of several correct kernels at random is the same as [`mix`](/lapis/combine/combining/#why-this-gives-the-right-answer). But the choice must not depend on the position.
+</Aside>
+
+## More you can do
+
+You can call `leapfrog` several times in one step, for example to look at the points in between. You can also keep a part of the momentum from one step to the next, so that the chain does not change its direction all the time. This needs a [memory](/lapis/advanced/memory/).

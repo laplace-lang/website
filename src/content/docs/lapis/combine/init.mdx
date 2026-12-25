@@ -1,0 +1,202 @@
+---
+title: "Starting points: init and optimize"
+description: "Starting each chain at a good place."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Every chain has to start somewhere. By default, each one starts at a random point, where all transformed parameters are between −2 and 2. For most models this
+is fine, because warmup finds the way from there.
+
+Sometimes it is not. This page shows two ways to choose better starting points:
+
+| | Where you write it | What it does |
+| --- | --- | --- |
+| `--init` | On the command line | You give the points yourself. See [Running a sampler](/lapis/use/run/#--init-where-the-chains-start). |
+| `init { optimize(...); }` | In the sampler file | Laplace climbs to a peak of the posterior first, and starts there |
+
+The rest of the page is about the second one.
+
+<Aside type="caution" title="Experimental">
+`optimize` is new, and its rules may still change.
+</Aside>
+
+## An example
+
+Here are 20 parameters that are all close to 1000, far away from the usual starting points:
+
+```stan title="far.stan"
+parameters {
+  vector[20] x;
+}
+
+model {
+  x ~ normal(1000, 1);
+}
+```
+
+A random walk has to go all the way on foot. To help it, we add an `init` section:
+
+```lapsampler title="from_the_top.lapsampler" {5-7}
+sampler from_the_top {
+  kernel {
+    rest : adapt(rwm());
+  }
+  init {
+    optimize(starts = 4);
+  }
+}
+```
+
+Both runs use 1,000 warmup steps, and four chains with 10,000 draws:
+
+| | Largest error of a mean | Largest R-hat |
+| --- | --- | --- |
+| Without `init` | 38.4 | 2.35 |
+| With `init` | 0.12 | 1.03 |
+
+Without `init`, some chains have not even arrived when warmup ends. With it, they start in the right place, and use warmup to learn the step size.
+
+(`nuts` does not need this help. It follows the gradient, and finds the way during warmup.)
+
+## How to write it
+
+```lapsampler
+init {
+  optimize(starts = 4);
+}
+```
+
+> "Before warmup, find a peak of the posterior for each of the 4 chains, and start there."
+
+The `init` section stands beside `kernel`, not inside it. `optimize` can have these settings:
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `starts` | How many times to search. Each search gives one chain, so this is also the number of chains. | The number of chains, normally 4 |
+| `iterations` | How many steps each search may take | 2000 |
+| `on_failure` | What to do if a search fails: `restart` tries again from a new random point, up to three times. `error` stops the run. | `restart` |
+
+### What happens
+
+For each chain:
+
+1. Choose a random point, as usual.
+2. Climb from there to a peak. Laplace uses the method **L-BFGS**, as Stan does in its optimizer.
+3. Start the chain at this peak, with warmup and sampling as usual.
+
+Mathematically, step 2 looks for
+
+$$
+\hat q = \arg\max_q\; \ell(q),
+$$
+
+where $\ell$ is the log density on the transformed scale, including the Jacobian. This is exactly the density that the sampler uses. (Stan's optimizer leaves the Jacobian out by default. So for
+parameters with limits, the two find different points.)
+
+The result files record where each search ended:
+
+```
+# laplace_init = optimize(method = lbfgs, starts = 4, iterations = 2000, on_failure = restart)
+# laplace_optimum_lp = -1.2756134771434051
+# laplace_optimum_unconstrained = 5.000000000003034
+```
+
+## A peak is not the posterior
+
+Why do we need a sampler at all, if we can find the peak directly?
+
+Because in many dimensions, **almost no probability is near the peak**. For $d$ independent standard normal parameters, the peak is at 0. But the squared distance of a draw from the peak is
+
+$$
+\|q\|^2 = \sum_{i=1}^{d} q_i^2, \qquad \text{with mean } d .
+$$
+
+So a typical draw is about $\sqrt{d}$ away. With 100 parameters, that is a distance of 10. The peak is the point with the highest density, but there is so little space around it that the chain hardly ever visits it.
+
+So the peak is a good place to start, and a bad place to stay. You still need a normal warmup, to get from the peak to where the probability is.
+
+Some models do not even have a useful peak. In a hierarchical model such as `theta ~ normal(mu, tau)`, the density grows without limit when `tau` goes to 0 and all `theta` become equal. There is nothing to find, and the search fails:
+
+```
+error: chain 1: optimize: all 4 starts (the last) failed: L-BFGS stopped after 174 iterations, away from a mode ...
+```
+
+In this case, remove `init`.
+
+## Finding several peaks
+
+If each chain climbs from a different random point, they may find different peaks. This is a simple way to find out **whether** a posterior has more than one. Here are 8 searches for a model with
+peaks at 50 and −50:
+
+```lapsampler title="peaks_found.lapsampler"
+sampler peaks_found {
+  kernel {
+    rest : adapt(hmc());
+  }
+  init {
+    optimize(starts = 8);
+  }
+}
+```
+
+Five of them ended at 50, and three at −50. So there are at least two peaks.
+
+But be careful with what you conclude. The chains stay where they started. So **the number of chains at each peak does not tell you how much probability it has**. Each search simply climbs the nearer hill, and the starting points are spread evenly
+around 0. With many searches, about half would end at each peak. But the correct shares are 70% and 30%.
+
+For the same reason, **R-hat has a different meaning** here. If it is high, the chains may simply be at different peaks. And if it is low, this says less than usual, because the chains did not start at random. Laplace reminds you of
+this after the run.
+
+To get the correct shares, the chains must be able to change the peak. [Blocks](/lapis/combine/blocks/) shows one way, and [Populations](/lapis/combine/population/) shows another.
+
+## Learning the shape from the peak
+
+This last part is for kernels with a **dense metric**. They learn not only the variance of each parameter, but also how the parameters are related. The built-in kernels do not do this, so you need your own kernel, or
+one from a library. [Tuning itself](/lapis/write/adapt/) explains how to write one.
+
+Learning all relations takes many warmup steps. But if we already are at a peak, the curvature there tells us the shape at once:
+
+```lapsampler {6}
+init {
+  optimize(starts = 4);
+  metric = hessian;
+}
+```
+
+The **Hessian** $H$ is the matrix of all second derivatives of $\ell$. Near the peak, $\ell$ looks like
+
+$$
+\ell(q) \approx \ell(\hat q) + \tfrac{1}{2}\, (q - \hat q)^\top H\, (q - \hat q) .
+$$
+
+This is the log density of a normal distribution with covariance matrix $-H^{-1}$. So Laplace uses $-H^{-1}$ as the metric. If the posterior is exactly normal, this is the exact answer, without a single
+warmup step.
+
+| You write | What happens during warmup |
+| --- | --- |
+| `metric = hessian;` | The metric from the peak is kept. Only the step size is learned. |
+| `metric = hessian_adapt;` | Warmup starts with the metric from the peak, and replaces it by its own estimates |
+
+Here is the difference for 20 parameters where each one is strongly related to the next (correlation 0.99). All runs use the same kernel with a dense metric, 500 warmup steps, and four chains with 10,000 draws:
+
+| | Smallest ESS | Largest R-hat |
+| --- | --- | --- |
+| Without `init` | 4 | 3.52 |
+| `optimize` only | 5 | 2.33 |
+| `optimize` with `metric = hessian` | 589 | 1.01 |
+| `optimize` with `metric = hessian_adapt` | 6 | 1.75 |
+
+`hessian` wins clearly, because this posterior is exactly normal, and 500 steps are not enough to learn 210 different numbers. For a posterior that is not close to normal, the shape at the peak can be misleading. Then
+`hessian_adapt` and a long warmup are the better choice.
+
+## When to use it
+
+| Your situation | Use |
+| --- | --- |
+| `nuts` works | Nothing. You do not need `init`. |
+| A simple kernel takes forever to arrive | `optimize` |
+| You want to know if there are several peaks | `optimize`, with many `starts` |
+| The posterior is almost normal, and you have a kernel with a dense metric | `optimize` with `metric = hessian` |
+| A hierarchical model | Not `optimize` |
+

@@ -1,0 +1,89 @@
+---
+title: "Laplace from Python"
+description: "How to build and run Laplace models from Python today, and what is planned."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+There is no Python package for Laplace yet. **One is planned**, with the same functions as [cmdlaplacer](/tooling/cmdlaplacer/) for R.
+
+Until then, you do not miss much: Python can call the compiler directly. This page shows the three things that you need most. The examples use the model from [Your first model](/start/first-model/), with its data in `plant.json`.
+
+## Build and sample with Stan
+
+```python title="run.py"
+import subprocess
+from cmdstanpy import CmdStanModel
+
+subprocess.run(["laplace", "build", "beans.laplace"], check=True)
+
+model = CmdStanModel(stan_file="build/beans.stan")
+fit = model.sample(data="plant.json", seed=1)
+print(fit.summary()[["Mean", "5%", "95%", "R_hat"]])
+```
+
+```
+               Mean         5%        95%     R_hat
+lp__      -0.306211  -3.668680   1.730650  1.000160
+height    48.288700  47.277400  49.347000  1.002460
+midpoint  18.049700  17.664900  18.457600  1.001860
+speed      0.247001   0.227408   0.267473  1.003130
+sigma      0.996372   0.669361   1.472500  0.999911
+```
+
+The line with `subprocess.run` is the same as `laplace build beans.laplace` in the terminal. `check=True` stops the program if the model has a mistake, and the message of the compiler appears above the error.
+
+Run the program in the folder of the model, because that is where Laplace looks for `laplace.lock`. If you start it somewhere else, add `cwd="path/to/beans"` to `subprocess.run`.
+
+## Use another sampler
+
+`laplace sample` can write its results [as a NumPy file](/lapis/use/output/#one-numpy-file), which [ArviZ](https://www.arviz.org) can use right away:
+
+```python title="split.py"
+import subprocess
+
+import arviz as az
+import numpy as np
+
+subprocess.run(
+    ["laplace", "sample", "beans.laplace", "--data", "plant.json",
+     "--sampler", "split.lapsampler", "--draws", "20000", "--seed", "1",
+     "--output-format", "npz", "--output-dir", "results"],
+    check=True,
+)
+
+file = np.load("results/beans.npz")
+draws = {name: file[name] for name in file.files
+         if not name.endswith("__") and name != "_provenance.json"}
+print(draws["height"].shape)
+print(az.summary(az.from_dict({"posterior": draws})))
+```
+
+``` wrap=false
+(4, 20000)
+            mean      sd eti89_lb eti89_ub ess_bulk ess_tail r_hat mcse_mean  mcse_sd
+height    48.276   0.634       47       49    28921    28741  1.00    0.0037   0.0041
+midpoint  18.048   0.243       18       18    32831    32291  1.00    0.0013   0.0016
+speed     0.2472  0.0125     0.23     0.27    34776    33255  1.00   6.7e-05  8.5e-05
+sigma      0.999    0.28     0.67      1.5     5682     6123  1.00    0.0038   0.0051
+```
+
+(`split.lapsampler` is the file from [Running a sampler](/lapis/use/run/#in-a-sampler-file). `az.from_dict` is written for ArviZ 1.0 or newer.)
+
+## Pass your data as arrays
+
+If your data is already in NumPy, you do not need JSON. Save it, and give the file to `--data`:
+
+```python
+np.savez("plant.npz", N=len(day), day=day, cm=cm)
+```
+
+This works for `laplace sample` and `laplace posterior`. CmdStanPy does not read such files, but takes a dictionary. [Data and parameters](/lapis/laplace/data/#the-data-file) has the details.
+
+## On a graphics card
+
+A [target](/lapis/laplace/target/) runs in the same way: use the arguments `--sampler`, `--backend jax` and `--data`, and leave out the model. If your model is already a JAX function, Laplace can [use it directly](/backends/jax/#three-ways-to-give-it-a-model).
+
+<Aside type="note">
+`laplace-jax` is a Python package, but it is not the library announced above. It is the part that `--backend jax` runs in the background, and you do not import it yourself.
+</Aside>

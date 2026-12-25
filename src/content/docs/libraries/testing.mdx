@@ -1,8 +1,255 @@
 ---
 title: "Testing libraries"
-description: "Writing .laplacetest files and running laplace test."
+description: "How to write tests for a library, and how to run them."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={[".laplacetest syntax", "Assertions", "Running tests with CmdStan", "Coverage of public functions"]} />
+A test calls one of your functions and checks that the answer is right. Tests show other people
+that your library works. They also protect you: when you change something later, you see at once
+if you have broken it.
+
+A library needs tests for all its public functions before it can be
+[published](/libraries/publishing/).
+
+## Your first test
+
+Tests go into a folder called `tests`, in files that end in `.laplacetest`. Here is one for the
+`curves` library:
+
+```laplacetest title="curves/tests/logistic.laplacetest"
+test "logistic reaches half of its height at the midpoint" {
+  vector[1] height = curves::logistic([20]', 50, 20, 0.3);
+
+  expect_near(height, [25]', 1e-12);
+}
+```
+
+A test has three parts:
+
+| Part | What it is |
+| --- | --- |
+| `test "..."` | A name that says what should be true. |
+| The code in between | Ordinary Stan code that calls your function. |
+| `expect_near(...)` | The check. If it is not true, the test fails. |
+
+You call your function with the name of the library in front, exactly as your users do. Nothing
+has to be imported for this.
+
+(`[20]'` is Stan's way to write a vector with one number in it.)
+
+## Running the tests
+
+You need [CmdStan](/start/installation/#install-stan) for this. Go into the folder of the
+library and run:
+
+```sh
+laplace test
+```
+
+```
+wrote /home/you/curves/build/tests/curves.stan
+building the test program with CmdStan (/home/you/.cmdstan/cmdstan-2.39.0) (a new or changed program takes a while to compile)
+
+running 1 test of curves 0.1.0
+test "logistic reaches half of its height at the midpoint" ... ok
+
+test result: ok. 1 passed; 0 failed
+```
+
+The first run takes a while, because Stan has to compile the tests. If nothing has changed, the
+next run is quick.
+
+## Several tests and several checks
+
+You can organise your tests freely:
+
+| Can I... | |
+| --- | --- |
+| put several tests in one file? | **Yes**, as many as you like. |
+| use several checks in one test? | **Yes**, and you can mix different checks. |
+| test several functions in one test? | **Yes.** |
+| spread the tests of one function over several files? | **Yes.** Laplace reads all `.laplacetest` files in `tests/`. |
+
+This file has two tests. The first makes three checks on one function, and the second makes one
+check on each of two functions:
+
+```laplacetest title="curves/tests/curves.laplacetest"
+test "logistic has the right shape" {
+  // Before, at and long after the midpoint
+  vector[3] h = curves::logistic([0, 20, 1000]', 50, 20, 0.3);
+
+  expect_true(h[1] < h[2]);
+  expect_near(h[2], 25, 1e-12);
+  expect_near(h[3], 50, 1e-10);
+}
+
+test "both curves end at the same height" {
+  vector[1] day = [1000]';
+
+  expect_near(curves::logistic(day, 50, 20, 0.3), [50]', 1e-10);
+  expect_near(curves::gompertz(day, 50, 20, 0.3), [50]', 1e-10);
+}
+```
+
+```
+running 2 tests of curves 0.1.0
+test "logistic has the right shape" ... ok
+test "both curves end at the same height" ... ok
+```
+
+**A test passes if all its checks pass.** If one check fails, the remaining ones still run, so you see
+all the problems at once. For example, if the first test expected 24 and 51 instead of 25 and 50, you would
+see both failures:
+
+```
+---- "logistic has the right shape" (tests/curves.laplacetest:1) ----
+  tests/curves.laplacetest:6:3: expect_near: got 25, expected 24 (|difference| 1 > tolerance 1e-12)
+  tests/curves.laplacetest:7:3: expect_near: got 50, expected 51 (|difference| 1 > tolerance 1e-10)
+```
+
+Each test is separate from the others. A variable that you create in one test does not exist in the
+next.
+
+A good starting point is **one file for each function, with several small tests in it**.
+
+## When a test fails
+
+Suppose the library has three tests, and you made a mistake in the formula: you wrote
+`midpoint - t` instead of `t - midpoint`. Then you see this:
+
+```
+test "logistic matches R" ... FAILED
+test "logistic reaches half of its height at the midpoint" ... ok
+test "logistic ends at its full height" ... FAILED
+
+failures:
+
+---- "logistic matches R" (tests/logistic.laplacetest:1) ----
+  tests/logistic.laplacetest:6:3: expect_near: element [1]: got 49.8764, expected 0.123631 (|difference| 49.7527 > tolerance 1e-10)
+
+---- "logistic ends at its full height" (tests/logistic.laplacetest:13) ----
+  tests/logistic.laplacetest:14:3: expect_near: element [1]: got 1.03847e-126, expected 50 (|difference| 50 > tolerance 1e-10)
+
+test result: FAILED. 1 passed; 2 failed
+```
+
+For each failure you see the file and the line, what the function returned (`got`), and what it
+should have been (`expected`).
+
+Notice that the test about the midpoint still passes. At the midpoint, both formulas give the same
+answer. One test is rarely enough.
+
+## The four checks
+
+| Check | It passes if |
+| --- | --- |
+| `expect_near(got, expected, tolerance)` | The difference is not larger than the tolerance. |
+| `expect_rel_near(got, expected, tolerance)` | The difference is small compared to the size of the numbers. |
+| `expect_eq(got, expected)` | Two whole numbers are equal. |
+| `expect_true(condition)` | The condition is true. |
+
+By convention, your function's result comes first and the right answer second.
+
+`expect_near` and `expect_rel_near` also compare vectors, matrices and arrays of real numbers. They
+must have the same size, and every element must be close enough.
+
+### Why do we need a tolerance?
+
+Computers round real numbers, so two correct calculations can differ in the last digits. The
+tolerance says how much difference is acceptable. `1e-10` means 0.0000000001.
+
+### Which of the two should I use?
+
+Use `expect_near` for ordinary numbers, and when the right answer is zero or close to it.
+
+Use `expect_rel_near` when the numbers are very large or very small. There, the tolerance is a
+share of the number: `1e-10` allows one part in ten billion, whether the answer is 0.00001 or
+1,000,000.
+
+<Aside type="note">
+`NaN` ("not a number") never passes any check, not even if you expected it. To check for it, write
+`expect_true(is_nan(x))`.
+</Aside>
+
+## What makes a good test
+
+### Compare with an independent answer
+
+The best test compares your function with a result from somewhere else: R, Python, a published
+table, or a calculation on paper. Write down where the numbers come from, so that others can check
+them:
+
+```laplacetest title="curves/tests/logistic.laplacetest"
+test "logistic matches R" {
+  // R: 50 * plogis(0.3 * (c(0, 10, 20, 30) - 20))
+  vector[4] day = [0, 10, 20, 30]';
+  vector[4] expected = [0.123631157831739, 2.371293658878339, 25, 47.628706341121671]';
+
+  expect_near(curves::logistic(day, 50, 20, 0.3), expected, 1e-10);
+}
+```
+
+In R, use `print(x, digits = 16)` to see all the digits.
+
+A test that repeats your own formula does not prove much. If the formula is wrong, the test is wrong
+in the same way.
+
+### Test the extremes
+
+Most mistakes hide at the edges. Try zero, very large and very small numbers, and vectors with a
+single element:
+
+```laplacetest
+test "logistic ends at its full height" {
+  expect_near(curves::logistic([1000]', 50, 20, 0.3), [50]', 1e-10);
+}
+```
+
+### Test one idea at a time
+
+When a test fails, its name should already tell you what is wrong. So put checks into the same test if
+they are about the same idea, and into separate tests if they are not.
+
+## Have I tested everything?
+
+Laplace tells you when a public function does not appear in any test:
+
+```
+warning: 1 of 2 public functions of `curves` is not called by any test: gompertz
+```
+
+For the registry, every public function needs at least one test. Private functions do not need their
+own tests, and you cannot call them in one. Test them through the public functions that use them.
+
+Laplace only checks that a function is called somewhere. If the test is a good one is for you to
+judge.
+
+## Useful options
+
+| Command | What it does |
+| --- | --- |
+| `laplace test --filter midpoint` | Only runs the tests with "midpoint" in their name. |
+| `laplace test --no-run` | Only checks that the tests are valid code. This is much faster. |
+| `laplace test --require-coverage` | Fails if a public function has no test. |
+| `laplace test --cmdstan <folder>` | Uses a certain CmdStan installation. |
+
+## Good to know
+
+- **All tests run in one program.** If a test stops with an error from Stan, such as an index that
+  does not exist, the tests after it do not run. Laplace tells you which one it was. Fix it first,
+  then run the others.
+- **Every test needs its own name**, across all files of the library.
+- **To use another library in a test**, for example to compare results, add a `library { }` block at
+  the top of the file.
+- **`build/` is created** in your library's folder. If you use git, add `build/` to your `.gitignore`.
+
+### What you cannot test yet
+
+Tests can call functions. For now, these are out of reach:
+
+- Templates and macros. Build a small model that uses them, and look at the result.
+- Functions that end in `_lp`, because Stan only allows them in a model.
+- A test file cannot define its own functions. To test a function that
+  [takes another function](/language/functions-as-arguments/), give it a public function of your
+  library.

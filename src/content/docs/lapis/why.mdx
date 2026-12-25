@@ -1,0 +1,294 @@
+---
+title: "Why custom samplers"
+description: "What a sampler has to do, where NUTS struggles, and why you can safely combine samplers."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import TwoPeaks from '../../../components/TwoPeaks.astro';
+
+Stan uses one sampler for almost everything: NUTS, the No-U-Turn sampler. It is an excellent
+default, and for most models you should stay with it.
+
+But no sampler is good at everything. With Laplace you can use other samplers, combine several of
+them in one run, or write your own in **Lapis**, its small language for kernels. This page explains when that helps, and why it is
+mathematically safe.
+
+<Aside type="note">
+Custom samplers are experimental, and the details may still change. They need the extra program
+`laplace-sample`. See [Installation](/start/installation/#custom-samplers).
+</Aside>
+
+## What a sampler has to do
+
+Write all parameters of a model as one vector $q \in \mathbb{R}^d$. (Stan transforms parameters with
+limits, such as `real<lower=0>`, so that each number in $q$ can take any value.) The model gives us
+the posterior density up to a constant:
+
+$$
+\pi(q) = \frac{1}{Z}\, e^{\ell(q)}, \qquad Z = \int e^{\ell(q)}\, dq .
+$$
+
+Here $\ell(q)$ is the log density, which Stan calls `lp__`. We can calculate $\ell(q)$ for any $q$,
+but $Z$ is unknown, because the integral is too hard.
+
+What we want are averages over the posterior, such as a mean or a probability:
+
+$$
+\mathbb{E}_\pi[f] = \int f(q)\, \pi(q)\, dq .
+$$
+
+A sampler gets them by walking around. It starts at some $q_0$, and takes one random step after
+another: $q_1, q_2, q_3, \dots$ The rule for a step is called a **transition kernel**, written
+$K(q, q')$. It is the probability density of going to $q'$ when you are at $q$. (Many kernels also stay
+at $q$ with some probability. The integrals below then include that case.)
+
+For the walk to give the right answer, the kernel needs two properties.
+
+**1. It keeps the posterior unchanged.** If $q$ is a draw from the posterior, then after one step it
+must still be one:
+
+$$
+\int \pi(q)\, K(q, q')\, dq = \pi(q') \qquad \text{for all } q'.
+$$
+
+We say that $\pi$ is **invariant** under $K$, and write $\pi K = \pi$.
+
+**2. It can get everywhere.** From any starting point, the walk must be able to reach every region
+that has posterior probability. This is called **irreducibility**.
+
+If both are true, the average over the draws goes to the right answer as the number of steps $N$
+grows, from almost every starting point:
+
+$$
+\frac{1}{N} \sum_{n=1}^{N} f(q_n) \;\longrightarrow\; \mathbb{E}_\pi[f] .
+$$
+
+This says nothing about *how long* it takes. That is what separates a good kernel from a bad one, and
+it depends on the model.
+
+## What NUTS does
+
+NUTS treats $q$ as the position of a ball that rolls over a landscape. The height of the landscape is
+$U(q) = -\ell(q)$, so valleys are regions of high probability. In each step, the ball gets a random
+push $p \sim \mathcal{N}(0, M)$, and then rolls without friction. Its total energy stays the same:
+
+$$
+H(q, p) = \underbrace{-\ell(q)}_{\text{height}} \;+\; \underbrace{\tfrac{1}{2}\, p^\top M^{-1} p}_{\text{motion}} .
+$$
+
+The path is calculated in small steps of size $\varepsilon$, using the gradient $\nabla \ell(q)$.
+Because it follows the shape of the posterior, the ball can travel far and still end in a good place.
+
+During warmup, Stan looks for a good step size $\varepsilon$ and a good $M^{-1}$, which adjusts for the
+scale of each parameter. After warmup, **both stay fixed, for all parameters and everywhere in the
+posterior**.
+
+## Where NUTS struggles
+
+### When the scale changes from place to place
+
+The small steps are only stable if they are short enough. Near a point with curvature $\omega^2$ (the
+largest eigenvalue of $-M^{-1} \nabla^2 \ell$), the condition is
+
+$$
+\varepsilon\, \omega < 2 .
+$$
+
+So one region with high curvature forces short steps everywhere. A well-known example is Neal's
+funnel, which looks like many hierarchical models:
+
+$$
+y \sim \mathcal{N}(0, 3), \qquad x \mid y \sim \mathcal{N}\!\left(0, e^{y/2}\right) .
+$$
+
+(The second number is the standard deviation, as in Stan.) Given $y$, the curvature in the direction of
+$x$ is $e^{-y}$. With $M = I$, the step size must therefore satisfy $\varepsilon < 2\, e^{y/2}$. Between $y = -6$ and $y = 6$,
+this limit changes by a factor of $e^{6} \approx 400$. No single step size is right for both ends.
+
+<Aside type="tip">
+Here the best solution is usually not another sampler, but writing the model differently. A
+[non-centred parameterization](/language/templates/) removes the problem. Try that first.
+</Aside>
+
+### When the posterior has several peaks
+
+To get from one peak to another, the ball has to roll over the hill between them. Its energy does not
+change on the way, so it needs at least the energy of the top.
+
+For one parameter with a normal-shaped peak, the energy above the bottom of the valley is
+$E = \tfrac{1}{2}z^2 + \tfrac{1}{2}v^2$, where $z$ and $v$ are independent standard normals. This sum has
+an exponential distribution with mean 1. For a hill of height $\Delta$, it follows that
+
+$$
+P(E > \Delta) = e^{-\Delta} .
+$$
+
+The chance falls exponentially with the height of the hill. At $\Delta = 12$ it is about 1 in 160,000.
+
+### When parts of the model are very different
+
+NUTS moves all parameters at once, and each step needs the gradient of the whole model. Sometimes one
+part could be updated more cheaply, or has a shape that needs a different kind of move.
+
+## An example with two peaks
+
+This small model has one parameter and two peaks. 70% of the probability is near 5, and 30% is near −5:
+
+```stan title="two.stan"
+parameters {
+  real x;
+}
+
+model {
+  target += log_mix(0.7, normal_lpdf(x | 5, 1), normal_lpdf(x | -5, 1));
+}
+```
+
+We know the right answer: $P(x > 0) = 0.7$, up to a tiny error. Seen from the larger peak, the hill
+between the peaks has a height of $\Delta = 12.2$.
+
+A kernel that takes large, blind jumps has no trouble with the hill, because it does not roll over it. So
+we combine two samplers. In each iteration, NUTS explores the current peak, and then a random-walk step
+with a size of 10 tries to jump to the other one:
+
+```lapsampler title="jumps.lapsampler"
+sampler jumps {
+  kernel {
+    rest : seq(nuts(), rwm(step_size = 10));
+  }
+}
+```
+
+Read it as: "for all parameters, run `nuts`, then run `rwm`". `rwm` stands for random-walk Metropolis. You
+run it like this:
+
+```sh
+laplace sample two.stan --sampler jumps.lapsampler --seed 1
+```
+
+<Aside type="note" title="Stan files and Laplace files">
+As you see here, custom samplers work with plain `.stan` files as well as with `.laplace` files. In general, we
+recommend `.laplace` files. A future version of Stan may introduce features that Laplace does not support, and
+then this direct use of `.stan` files could stop working for models that use them. Today, both work.
+</Aside>
+
+Here are the results, with four chains of 1000 draws each:
+
+<TwoPeaks />
+
+| | NUTS | NUTS and jumps |
+| --- | --- | --- |
+| Draws with $x > 0$ (correct: 70%) | 100% | 70.7% |
+| Mean of $x$ (correct: 2) | 5.01 | 2.07 |
+| Changes between the peaks, in all chains | 0 | 235 |
+| R-hat | 1.001 | 1.003 |
+| Divergences | 0 | 0 |
+
+All four NUTS chains happened to find the same peak, and none of them ever left it. Look at R-hat: it is
+1.001, which looks perfect. **The result is wrong, and no diagnostic says so.** R-hat compares the chains
+with each other, so it cannot see a peak that no chain has visited.
+
+With another seed, the chains may find different peaks. Then R-hat is large and warns you, but the shares
+of the two peaks are still wrong: they only depend on where the chains started.
+
+To check the theory, we also ran NUTS for 4 million draws. It crossed from the larger peak to the smaller
+one about once in 100,000 draws. The formula above gives 1 in 200,000, so it has the right order of
+magnitude.
+
+<Aside type="caution">
+This works so well because there is only one parameter. A blind jump has to land in a good place for *all*
+parameters at once, so the chance of success falls quickly as their number grows. Larger models need smarter
+jumps, such as those of a [population](/lapis/combine/population/).
+</Aside>
+
+## Why combining samplers is safe
+
+You may ask if it is allowed to put two samplers together like this. It is, and the proof is short.
+
+Suppose $K_1$ and $K_2$ both keep the posterior unchanged: $\pi K_1 = \pi$ and $\pi K_2 = \pi$.
+
+**One after the other** (`seq`). First $K_1$, then $K_2$:
+
+$$
+\pi (K_1 K_2) = (\pi K_1) K_2 = \pi K_2 = \pi .
+$$
+
+**The same one several times** (`repeat`). This is the first case, with $K_1 = K_2$.
+
+**One at random** (`mix`). Choose $K_1$ with probability $w$, and $K_2$ otherwise:
+
+$$
+\pi \big( w K_1 + (1 - w) K_2 \big) = w\, \pi K_1 + (1 - w)\, \pi K_2 = \pi .
+$$
+
+**Only some of the parameters** (`block`). Split the parameters into $q = (a, b)$, and let $K$ move only $a$,
+while $b$ stays where it is. If $K$ keeps the conditional density $\pi(a \mid b)$ unchanged for every $b$, then
+
+$$
+\int \pi(a, b)\, K_b(a, a')\, da
+= \pi(b) \int \pi(a \mid b)\, K_b(a, a')\, da
+= \pi(b)\, \pi(a' \mid b)
+= \pi(a', b) .
+$$
+
+So every combination keeps the posterior unchanged. The second property, getting everywhere, has to hold for
+the combination as a whole, not for each part. A kernel that moves only $a$ never gets everywhere by itself, but
+together with one that moves $b$ it usually can. In our example, NUTS does the fine work, and
+the jumps connect the peaks.
+
+Two conditions are behind this proof:
+
+- **The weights in `mix` do not depend on $q$.** In a `.lapsampler` file they are fixed numbers, so this is
+  always true.
+- **The kernels do not change.** A kernel that keeps learning from its own past is a different kernel in every
+  step, and the proof no longer holds. Laplace therefore only adapts samplers during warmup. Before the first
+  draw is saved, everything is fixed.
+
+## Correct does not mean fast
+
+The proof says that a combination gives the right answer *in the end*. It does not say that it gets there
+sooner. Often, it does not.
+
+We compared some combinations with plain NUTS on ordinary models. The numbers show how many effective draws you
+get per second, compared with NUTS. (MALA and Barker are two other samplers that use the gradient.)
+
+| Model | Sampler | Compared with NUTS |
+| --- | --- | --- |
+| Eight schools | NUTS + MALA | 0.29 |
+| Correlated normal, split into two blocks | NUTS + MALA | 0.54 |
+| A model with a simplex | MALA + NUTS | 0.14 |
+| A survival model | MALA + Barker | 0.22 |
+
+All of them are below 1, so **NUTS was better every time**. For the split normal, the reason is easy to see. If two
+parameters are strongly related, moving one while the other stands still only allows small steps.
+
+## When should you use a custom sampler?
+
+| Your situation | What to do |
+| --- | --- |
+| NUTS works without warnings | Keep it. |
+| You see divergences | First write the model differently, for example with a non-centred parameterization. |
+| The posterior has several separate peaks | Try a combination with jumps, or a population. |
+| A few parameters behave very differently from the rest | Give them their own block. |
+| You do research on samplers | Write your own kernel. |
+
+Whatever you choose, compare it with NUTS on your own model before you rely on it.
+
+## Three ways to use custom samplers
+
+You can stop at any of these levels:
+
+1. **[Use a sampler](/lapis/use/run/)** that already exists. You only name it on the command line.
+2. **[Combine samplers](/lapis/combine/first/)** in a `.lapsampler` file, as in the example above.
+3. **[Write a kernel](/lapis/write/first/)** of your own in Lapis, a small language that looks like Stan.
+
+[The ideas behind it](/lapis/ideas/) explains how kernels work in more detail. You need it for the third level,
+and it helps with the second.
+
+## Further reading
+
+- M. D. Hoffman and A. Gelman (2014). *The No-U-Turn Sampler: Adaptively Setting Path Lengths in Hamiltonian Monte
+  Carlo.* Journal of Machine Learning Research 15.
+- M. Betancourt (2017). [*A Conceptual Introduction to Hamiltonian Monte Carlo.*](https://arxiv.org/abs/1701.02434)
+- L. Tierney (1994). *Markov Chains for Exploring Posterior Distributions.* The Annals of Statistics 22(4).
+- R. M. Neal (2003). *Slice Sampling.* The Annals of Statistics 31(3). This paper introduced the funnel.

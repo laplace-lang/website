@@ -1,8 +1,216 @@
 ---
 title: "Reading the generated Stan"
-description: "What the compiled .stan file looks like and why."
+description: "What is in the compiled .stan file, and how to find your way around it."
 ---
 
-import Draft from '../../../components/Draft.astro';
+Laplace gives you a normal Stan file. It is meant to be opened and read: there is nothing
+hidden in it, and nothing in it that only Laplace understands.
 
-<Draft planned={["Determinism: byte-identical output", "Provenance comments", "Mangled names", "--split-functions and .stanfunctions files"]} />
+This page shows you around one of these files, and explains what to do when Stan reports an
+error in it.
+
+## An example
+
+This model asks whether the beans are ready to pick. It uses a library, `growth`, and one
+function of its own:
+
+```laplace title="ripe.laplace"
+// When are the beans ready?
+library {
+  import growth
+}
+
+functions {
+  // My own function
+  real ripe(real percent) {
+    return percent > 95;
+  }
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+}
+
+generated quantities {
+  vector[N] percent = growth::percent_grown(day, 20, 0.3);
+  real done = ripe(percent[N]);
+}
+```
+
+And this is the compiled file:
+
+```stan title="build/ripe.stan"
+// When are the beans ready?
+
+functions {
+// curves v0.1.0 (pub) -- curves/curves.laplacelib:3
+// @laplace
+// @brief The height of a plant on each day.
+vector curves__logistic(vector t, real height, real midpoint, real speed) {
+  return height * inv_logit(speed * (t - midpoint));
+}
+
+
+// growth v0.1.0 (pub) -- growth/growth.laplacelib:5
+vector growth__percent_grown(vector t, real midpoint, real speed) {
+  return curves__logistic(t, 100, midpoint, speed);
+}
+
+
+
+  // My own function
+  real ripe(real percent) {
+    return percent > 95;
+  }
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+}
+
+generated quantities {
+  vector[N] percent = growth__percent_grown(day, 20, 0.3);
+  real done = ripe(percent[N]);
+}
+```
+
+## What changed, and what did not
+
+**Your own code is the same.** The blocks are in the same order, with your names, your
+spacing and your comments. Only the calls to library functions look a little different:
+`growth::percent_grown` became `growth__percent_grown`.
+
+**The `library { }` block is gone**, because Stan does not know it. In its place, the
+functions you imported are now at the top of the `functions { }` block. If your model had
+no such block, Laplace creates it.
+
+**Libraries that your libraries need are there too.** You only imported `growth`, but
+`growth` uses `curves`, so its function is included as well. It comes first, because Stan
+wants a function to be defined before it is used.
+
+## Where does this code come from?
+
+Above every library function there is a comment like this one:
+
+```stan
+// curves v0.1.0 (pub) -- curves/curves.laplacelib:3
+```
+
+| Part | Meaning |
+| --- | --- |
+| `curves v0.1.0` | The library and its version |
+| `(pub)` | The function is public. For a private one it says `(private)` |
+| `curves/curves.laplacelib:3` | The file it comes from, and the line |
+
+Templates, macros and functions that take other functions leave their own comments. You have
+seen them on the earlier pages:
+
+| Comment | Written by |
+| --- | --- |
+| `// begin @use ...` and `// end @use ...` | A [template](/language/templates/) |
+| `// begin @expand ...` and `// end @expand ...` | A [macro](/language/macros/) |
+| `// monomorphized: ...` | A [function that takes a function](/language/functions-as-arguments/) |
+
+So you can always find out where a piece of code came from. If there is no such comment, you
+wrote it yourself.
+
+## When Stan reports an error
+
+Laplace does not check your Stan code. That is the job of Stan's own compiler, and it only
+sees the compiled file. So when there is a mistake in your model, the line number in the
+error belongs to `build/ripe.stan`, and not to `ripe.laplace`.
+
+Say you wrote `ripe(day)` by mistake. Run the build with `--validate`, and Laplace asks
+Stan's compiler to check the file straight away:
+
+```sh
+laplace build ripe.laplace --validate
+```
+
+```
+wrote build/ripe.stan (33 lines, 1 dependency + 1 transitive)
+error: stanc reported errors in build/ripe.stan:
+Semantic error in 'build/ripe.stan', line 32, column 14 to column 23:
+   -------------------------------------------------
+    30:  generated quantities {
+    31:    vector[N] percent = growth__percent_grown(day, 20, 0.3);
+    32:    real done = ripe(day);
+                       ^
+    33:  }
+   -------------------------------------------------
+
+Ill-typed arguments supplied to function "ripe":
+(vector)
+Available signatures:
+(real) => real
+  The first argument must be real but got vector
+note: line 32 of the compiled output is ripe.laplace:20
+```
+
+The message is Stan's, so it names `build/ripe.stan`. The last line is Laplace's: it tells
+you that the mistake is on line 20 of `ripe.laplace`. Correct it there, and build again.
+
+`--validate` needs Stan's compiler, `stanc` (see [Installation](/start/installation/#install-stan)).
+Without it, you see the same error from `cmdstanr` or CmdStanPy when they compile the model,
+but only with the line of `build/ripe.stan`. Your own code is unchanged there, so you will
+recognise the line.
+
+If the error is in a function with a library's name in it, such as `curves__logistic`, look
+at the comment above that function. It tells you which library, file and line to look at.
+
+## The same input gives the same file
+
+If you compile the same model with the same libraries and the same version of Laplace, you
+get exactly the same file, on every computer. There are no dates or other things in it that
+change by themselves.
+
+This is why we suggest committing the compiled file to git. When it changes, something in
+your model or your libraries really did change, and git shows you what.
+
+It also means that Laplace can tell you if the compiled file is out of date:
+
+```sh
+laplace build ripe.laplace --check
+```
+
+```
+error: build/ripe.stan is out of date with `laplace build` (run without --check to update it)
+```
+
+With `--check`, Laplace compares the files but does not write anything. This is useful as an
+automatic check in a project that you share with others.
+
+## Keeping the libraries in separate files
+
+Normally everything is in one file, which makes it easy to send to someone. If you use large
+libraries, that file can become long. With `--split-functions`, the library functions go
+into files of their own:
+
+```sh
+laplace build ripe.laplace --split-functions
+```
+
+Your model then only has one extra line for each library you import:
+
+```stan title="build/ripe.stan" {2}
+functions {
+#include "growth.stanfunctions"
+
+
+  // My own function
+  real ripe(real percent) {
+    return percent > 95;
+  }
+}
+```
+
+The functions are in `build/growth.stanfunctions`. This includes the one from `curves`,
+because `growth` needs it.
+
+Two things to remember if you use this:
+
+- Keep the `.stanfunctions` files together with the `.stan` file. Stan needs all of them.
+- Tell Stan which folder they are in. With `cmdstanr`, for example, write
+  `cmdstan_model("build/ripe.stan", include_paths = "build")`.

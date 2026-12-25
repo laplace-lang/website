@@ -1,0 +1,27 @@
+---
+// Credits box at the top of a gallery project page. Reads the page's own
+// `gallery` frontmatter: <GalleryCredits {...frontmatter.gallery} />
+interface Props {
+	authors: { name: string; url?: string }[];
+	repository: string;
+}
+const { authors, repository } = Astro.props;
+---
+
+<p class="credits not-content">
+	Built by {
+		authors.map((a, i) => (
+			<>
+				{i > 0 && ', '}
+				{a.url ? <a href={a.url}>{a.name}</a> : a.name}
+			</>
+		))
+	} · <a href={repository}>Source code</a>
+</p>
+
+<style>
+	.credits {
+		border-inline-start: 3px solid var(--sl-color-accent);
+		padding: 0.5rem 1rem;
+	}
+</style>

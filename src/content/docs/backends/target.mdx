@@ -1,0 +1,301 @@
+---
+title: "A model in Laplace's own language: target"
+description: "Writing the model so that it can run on a GPU."
+---
+
+import { Aside, FileTree } from '@astrojs/starlight/components';
+
+The [JAX backend](/backends/jax/) cannot run a Stan model quickly: JAX has to see the whole
+model, to compile it and to calculate its gradient. So you write the model a second time,
+in the same language as the kernels. This is called a **target**.
+
+A target has two parts:
+
+- **A function** that calculates the log density of the model: the priors and the
+  likelihood, added up. It lives in a `.lapis` file.
+- **A `target { }` section** in the `.lapsampler` file. It declares the data and the
+  parameters, as Stan does, and says which function to call with them.
+
+Laplace does the rest: it reads the data, transforms the parameters to the unconstrained
+scale and back as Stan does, and lets JAX calculate the gradient.
+
+<Aside type="note">
+Targets run only with `--backend jax`. JAX also runs on a normal processor, so you do not need
+a graphics card to try anything on this page. [Setup](/backends/jax/#setup) explains how to
+install it.
+</Aside>
+
+## A first target
+
+We write the bean model from [Your first model](/start/first-model/) as a target. Here it is
+in Stan, so that you can compare:
+
+```stan title="beans.stan"
+parameters {
+  real<lower=0> height;
+  real<lower=0> midpoint;
+  real<lower=0> speed;
+  real<lower=0> sigma;
+}
+model {
+  height ~ normal(50, 20);
+  midpoint ~ normal(20, 10);
+  speed ~ normal(0, 1);
+  sigma ~ normal(0, 5);
+  cm ~ normal(height * inv_logit(speed * (day - midpoint)), sigma);
+}
+```
+
+(The `data` block is left out here. It is the same as in the `target` below.)
+
+### The function
+
+```lapis title="beans.lapis"
+functions {
+  vector logistic(vector t, real height, real midpoint, real speed) {
+    return height * inv_logit(speed * (t - midpoint));
+  }
+
+  real beans(vector day, vector cm, real height, real midpoint, real speed, real sigma) {
+    return normal_lpdf(height | 50, 20)
+         + normal_lpdf(midpoint | 20, 10)
+         + normal_lpdf(speed | 0, 1)
+         + normal_lpdf(sigma | 0, 5)
+         + normal_lpdf(cm | logistic(day, height, midpoint, speed), sigma);
+  }
+}
+```
+
+- The file holds only `functions { }`, no kernel.
+- `beans` returns one number, a `real`: the log density. Each `~` line of the Stan model
+  becomes one `_lpdf` term, and they are added up.
+- It takes the data and the parameters as ordinary arguments.
+- A function can call other functions, like `logistic` here.
+
+The functions are written in the [kernel language](/lapis/write/language/), which looks
+like Stan's. Most of Stan's functions and distributions are there, with the same names.
+
+### The sampler file
+
+```lapsampler title="beans.lapsampler"
+sampler beans {
+  target {
+    data {
+      int<lower=1> N;
+      vector[N] day;
+      vector[N] cm;
+    }
+    parameters {
+      real<lower=0> height;
+      real<lower=0> midpoint;
+      real<lower=0> speed;
+      real<lower=0> sigma;
+    }
+    log_density = ./beans.lapis::beans(day, cm, height, midpoint, speed, sigma);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+- `data { }` and `parameters { }` are copied from the Stan model.
+- `log_density = ...` says which function calculates the log density, and what to pass to it.
+- `kernel { }` chooses the sampler, as in any `.lapsampler` file. On JAX, there is one line,
+  `rest : ...`, for all parameters.
+
+### Check and run
+
+`laplace sampler check` reads both files and checks that they fit together:
+
+```sh
+laplace sampler check beans.lapsampler
+```
+
+```
+ok: beans.lapsampler (1 kernel line(s); kernels resolve, settings and adapt() contracts check)
+target: log_density = beans(...), 3 data and 4 parameter declaration(s); runs with --backend jax
+```
+
+There is no model file on the command line: the target is the model.
+
+```sh
+laplace sample --sampler beans.lapsampler --backend jax --data plant.json \
+  --chains 8 --warmup 2000 --draws 10000 --seed 1
+```
+
+```
+JAX backend: 8 chains of `mala` on cpu (cpu) (jax 0.12.1)
+./beans-1.csv
+...
+./beans-8.csv
+```
+
+The data file is the same `plant.json` as for Stan. The run took 5 seconds on a laptop
+processor. These are the results, next to Stan's NUTS on the Stan model:
+
+| Parameter | Target, `mala` | Stan model, NUTS |
+| --- | --- | --- |
+| `height` | 48.29 ± 0.63 | 48.29 ± 0.64 |
+| `midpoint` | 18.05 ± 0.24 | 18.05 ± 0.24 |
+| `speed` | 0.247 ± 0.012 | 0.247 ± 0.013 |
+| `sigma` | 0.99 ± 0.27 | 1.00 ± 0.27 |
+
+(Mean ± standard deviation. All R-hat values are below 1.01.)
+
+`mala` needs more draws than NUTS for the same precision, which is why we asked for 10,000.
+NUTS does not run on JAX yet.
+
+## The details
+
+This was the whole idea. Every part of it has a page of its own, with more examples:
+
+- [The parts of a target](/lapis/laplace/target/): what goes where, and how to work with several models or several samplers.
+- [Data and parameters](/lapis/laplace/data/): all types, NumPy files, simplexes, ordered vectors, correlations and
+  non-centred parameters.
+- [The log density function](/lapis/laplace/function/): how to write it, how to keep it fast, and what is not allowed.
+- [Model packages](/lapis/laplace/packages/): sharing a model with others.
+
+If you already have the model in Stan, [From Stan to a target](/lapis/stan/translate/) shows how to translate it.
+
+## More examples
+
+### Logistic regression
+
+5,000 observations with 25 predictors, and an outcome that is 0 or 1:
+
+```lapis title="logistic.lapis"
+functions {
+  /// Logistic regression with normal priors.
+  real logistic(matrix X, array[] int y, real alpha, vector beta) {
+    return bernoulli_logit_lpmf(y | X * beta + rep_vector(alpha, rows(X)))
+           + normal_lpdf(alpha | 0, 2) + normal_lpdf(beta | 0, 1);
+  }
+}
+```
+
+```lapsampler title="logistic.lapsampler"
+sampler logistic {
+  target {
+    data { int<lower=1> N; int<lower=1> D; matrix[N, D] X; array[] int y; }
+    parameters { real alpha; vector[D] beta; }
+    log_density = ./logistic.lapis::logistic(X, y, alpha, beta);
+  }
+  kernel { rest : mala(); }
+}
+```
+
+- `y` is `array[] int`, because the outcome is a whole number. `_lpmf` instead of `_lpdf`,
+  as in Stan.
+- `X * beta` multiplies the matrix with the vector: one value for each observation.
+
+With 8 chains of 1,000 draws, this took 4 seconds. The results agreed with the same model in
+Stan, within the random error of both runs: for example 0.314 ± 0.043 for `alpha`, against
+0.314 ± 0.044 with NUTS.
+
+### A hierarchical model
+
+300 measurements from 12 groups. Each group has its own intercept, and the intercepts come
+from a common distribution. As in Stan, the intercepts are written as
+`a = mu + tau * z` with standard normal `z`, which samples much better than
+`a ~ normal(mu, tau)`.
+
+```lapis title="radon.lapis"
+functions {
+  real radon(array[] int group, vector floor, vector y,
+             real mu, real tau, vector z, real beta, real sigma) {
+    vector[rows(z)] a = mu + tau * z;
+    return normal_lpdf(mu | 0, 5) + normal_lpdf(tau | 0, 1)
+         + std_normal_lpdf(z) + normal_lpdf(beta | 0, 2)
+         + exponential_lpdf(sigma | 1)
+         + normal_lpdf(y | a[group] + beta * floor, sigma);
+  }
+}
+```
+
+```lapsampler title="radon.lapsampler"
+sampler radon {
+  target {
+    data {
+      int<lower=1> N;
+      int<lower=1> J;
+      array[] int<lower=1, upper=J> group;
+      vector[N] floor;
+      vector[N] y;
+    }
+    parameters {
+      real mu;
+      real<lower=0> tau;
+      vector[J] z;
+      real beta;
+      real<lower=0> sigma;
+    }
+    log_density = ./radon.lapis::radon(group, floor, y, mu, tau, z, beta, sigma);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+The important part is **`a[group]`**. `group` holds the group of each observation, so
+`a[group]` is a vector with the intercept of each observation's group: `a[group[1]]`,
+`a[group[2]]`, and so on. This is the same as in Stan.
+
+<Aside type="caution" title="Declare the bounds of an index">
+Write `array[] int<lower=1, upper=J> group`, as above. Then Laplace checks that every index
+fits before the run starts. Inside a target, an index that does not fit is not reported, and
+the result is wrong without a warning.
+</Aside>
+
+| Parameter | Target, `mala` | Stan model, NUTS |
+| --- | --- | --- |
+| `mu` | 1.39 ± 0.16 | 1.39 ± 0.17 |
+| `tau` | 0.53 ± 0.13 | 0.52 ± 0.13 |
+| `beta` | −0.62 ± 0.09 | −0.62 ± 0.09 |
+| `sigma` | 0.77 ± 0.03 | 0.77 ± 0.03 |
+
+(8 chains, 10,000 draws each for `mala`, 1,000 for NUTS. 3 seconds on a laptop processor.)
+
+### A Gaussian process
+
+100 points, and a smooth curve through them. The covariance matrix has to be built and
+factorised for every evaluation. This is the kind of model where a graphics card helps.
+
+```lapis title="gp.lapis"
+functions {
+  /// Gaussian-process regression: squared-exponential covariance plus noise.
+  real gp(array[] real x, vector y, real rho, real alpha, real sigma) {
+    matrix[rows(y), rows(y)] L = cholesky_decompose(add_diag(gp_exp_quad_cov(x, alpha, rho), sigma * sigma));
+    return multi_normal_cholesky_lpdf(y | zeros_vector(rows(y)), L)
+           + inv_gamma_lpdf(rho | 5, 5) + normal_lpdf(alpha | 0, 2) + normal_lpdf(sigma | 0, 1);
+  }
+}
+```
+
+```lapsampler title="gp.lapsampler"
+sampler gp {
+  target {
+    data { int<lower=1> N; array[] real x; vector[N] y; }
+    parameters { real<lower=0> rho; real<lower=0> alpha; real<lower=0> sigma; }
+    log_density = ./gp.lapis::gp(x, y, rho, alpha, sigma);
+  }
+  kernel { rest : mala(); }
+}
+```
+
+`gp_exp_quad_cov`, `add_diag`, `cholesky_decompose` and `multi_normal_cholesky_lpdf` are
+the same functions as in Stan. With 8 chains of 1,000 draws, this took 9 seconds on the
+processor. The results agreed with Stan's, within the random error of both runs: for example
+1.04 ± 0.15 for `rho`, against 1.05 ± 0.14 with NUTS.
+
+## Limits in this release
+
+- Targets run only on the JAX backend.
+- One kernel line, `rest : ...`. No blocks of parameters with different kernels, no
+  `population { }`, and no `init { optimize }`.
+- No NUTS yet: `mala`, `rwm`, or a kernel of your own.
+- Some of Stan's types are [not there yet](/lapis/laplace/data/#what-is-not-there-yet), for example `cov_matrix`.
+- No `generated quantities`: calculate derived values from the draws afterwards.
+- For very large data, a target can read the data in batches. [Large data: batch](/backends/batches/)
+  explains how.

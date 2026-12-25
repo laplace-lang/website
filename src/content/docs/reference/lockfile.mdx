@@ -3,6 +3,124 @@ title: "laplace.lock"
 description: "The lockfile format."
 ---
 
-import Draft from '../../../components/Draft.astro';
+import { Aside } from '@astrojs/starlight/components';
 
-<Draft planned={["root, packages, sources, checksums"]} />
+`laplace.lock` records the exact version of every library a project uses, the libraries those use,
+and a fingerprint of each one. Laplace writes it; you never edit it. Commit it to git together with
+[`laplace.toml`](/reference/manifest/): with it, `laplace install` brings back exactly the same
+libraries, on another computer or years later.
+
+## Who writes it, who reads it
+
+| Command | What it does with the lock |
+| --- | --- |
+| `add`, `update`, `remove` | Choose versions from the ranges in `laplace.toml`, and write the lock. |
+| `install` | Installs what the lock says, and nothing else. It never chooses a version. |
+| `install --locked` | The same, but refuses a lock with path dependencies, which only exist on your computer. |
+| `build`, `doc`, `test` | Use the installed libraries that the lock lists. |
+
+`install` refuses to run when `laplace.toml` lists dependencies but there is no lock: then there is
+nothing to restore, and `laplace update` is the command to run. When the lock and `laplace.toml` no
+longer match (you edited a range by hand, or deleted a line), `install` and `build` warn and tell
+you which command brings them back together.
+
+## An example
+
+A project with three dependencies: `curves` from a folder, `noise` from git, and `growth` from the
+registry, which itself uses `curves`.
+
+```toml title="garden/laplace.lock"
+root = [
+    "curves",
+    "growth",
+    "noise",
+]
+
+[[package]]
+name = "curves"
+version = "0.2.0"
+checksum = "sha256:f4b5c642e92bd3eec562df1dc9093d99fccbfe67ae2e8bd344d66150d14bf424"
+source = "path+../curves"
+dependencies = []
+
+[[package]]
+name = "growth"
+version = "0.2.0"
+checksum = "sha256:10a783deab2137f6cfde617179262cee6ce262341c4d811877aba17302eca0f5"
+source = "registry+https://github.com/laplace-lang/laplace-registry"
+fetch = "git+https://github.com/your-name/growth@4be73824e2c9a348d8023f5c9f953120843e013a"
+dependencies = ["curves"]
+
+[[package]]
+name = "noise"
+version = "0.1.0"
+checksum = "sha256:41ecbbcc32d8e7cbc081dfee4fa3b417f47d5931dd7b629223d61a3d4d29f2d4"
+source = "git+https://github.com/your-name/noise@v0.1.0#lib"
+dependencies = []
+```
+
+## The keys
+
+| Key | Meaning |
+| --- | --- |
+| `root` | The libraries the project itself depends on. Only these can be imported in a model's `library { }` block. |
+| `[[package]]` | One entry for every library in the project, whoever needs it. |
+| `name` | The package's name. |
+| `version` | The exact version in use. |
+| `checksum` | A fingerprint of the package's files. See [Checksums](#checksums). |
+| `source` | Where the package came from. See [Sources](#sources). |
+| `fetch` | Only for packages from the registry: the repository and commit to download. |
+| `dependencies` | The names of the libraries this package uses. Each has its own `[[package]]` entry. |
+| `kind` | `"kernels"` or `"models"` for those [kinds of package](/reference/manifest/#kinds-of-package); left out for a function library. |
+
+`root` and each `dependencies` together make the whole graph: `install` rebuilds it from the lock
+alone. Here `growth` needs `curves`, and the project asks for `curves` too: both get the one
+`curves` entry, because there is only one version of each library in a project
+(see [Dependencies and versions](/libraries/dependencies/)).
+
+Everything is sorted by name, so the file changes only when a version or a source changes, and a
+`git diff` of it is easy to read.
+
+## Sources
+
+| `source` | Meaning | `install` gets the files from |
+| --- | --- | --- |
+| `registry+<index>` | Chosen from the package index at `<index>` | `fetch`: always a commit, never a tag, so it cannot move |
+| `git+<url>@<ref>` | A git dependency, `<ref>` being its `tag` or `rev` | that repository, at that ref |
+| `git+<url>@<ref>#<subdir>` | The same, with the package in `<subdir>` | the same |
+| `path+<folder>` | A path dependency, relative to the project | that folder, read again on every `install`, `build` and `doc` |
+| `registry` | A local registry folder (`LAPLACE_REGISTRY`), mostly for testing | that folder |
+
+## Checksums
+
+A checksum is `sha256:` followed by 64 hexadecimal digits. It is computed over every file in the
+package folder: their paths (sorted, with `/` between folders) and their contents. Two copies of a
+package with the same checksum have the same files, byte for byte.
+
+For a package from the registry, the checksum is the one recorded in the index. Laplace computes the
+checksum of what it downloads and stops if it is different, before anything is stored.
+
+`install` also compares each package with the lock. A different checksum for the same version means
+the package changed without a new version, or its tag was moved:
+
+```
+error: checksum mismatch for `noise@0.1.0`: laplace.lock records sha256:41ecbbcc32d8e7cbc081dfee4fa3b417f47d5931dd7b629223d61a3d4d29f2d4, but its source (git+https://github.com/your-name/noise@v0.1.0#lib) now hashes to sha256:451394706e48d663806edf81644568d383f9e637e1cd955d9141dd0e2a6f783c
+  the package changed without a version bump (or its tag was moved), so neither copy is installed
+  help: if the new contents are intended, run `laplace update noise` to re-pin them in laplace.lock; otherwise ask the author to restore 0.1.0 and publish the change as a new version
+```
+
+A path dependency is the exception: it is meant to change while you work on it, so its checksum is
+not compared, and its `build/` folder is not part of it.
+
+## Older locks
+
+Locks written by older compilers still read. A lock without `root` means that every package in it
+was added by the project; a package without `source` comes from a local registry. The next
+`add` or `update` writes the current format.
+
+<Aside type="caution">
+Once a lock holds a package from the registry, `add` and `update` make `laplace.toml` require
+compiler 0.4 or newer (they write `laplace = ">=0.4"`, or add `>=0.4` to a range that is already
+there). Compilers before 0.4 do not understand `fetch`, and
+without that line they would quietly choose a version again from a different place.
+</Aside>

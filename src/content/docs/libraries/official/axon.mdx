@@ -1,0 +1,129 @@
+---
+title: "axon"
+description: "Small Bayesian neural networks to use inside ordinary Laplace and Stan models."
+---
+
+A **neural network** is a flexible function. You use one when you know that the inputs matter, but not
+what the formula looks like. `axon` gives you the layers of a network as ordinary functions, and
+templates that declare the weights together with sensible priors.
+
+The network does not replace your model. It is one part of it: it returns numbers, and you decide
+what they mean, for example the mean of a regression, the log odds of a yes/no outcome, or a correction to a
+formula that you already trust.
+
+|  |  |
+| --- | --- |
+| **Add it** | `laplace add axon` |
+| **Version** | 0.1.3 |
+| **License** | MIT |
+| **Author** | Metodi Latinov |
+| **Code** | [github.com/mlatinov/laplace-axon](https://github.com/mlatinov/laplace-axon) |
+| **Tests** | 15, covering all public functions |
+| **Runs on** | Stan, with NUTS |
+
+## What is inside
+
+1. **Templates for the weights.** A network has many weights, and each needs a declaration, a scale and
+   a prior. One line does all of it: `dense_params` for a hidden layer, `stack_params` for several,
+   `out_params` for the output, `bias_param` for its bias.
+2. **Layers.** `dense` is one hidden layer, `dense_res` a residual layer, `dense_stack` and
+   `dense_res_stack` are several at once, and `linear_out` turns the last layer into the result.
+3. **Whole networks.** `mlp1` has one hidden layer, `mlp2` has two, and `mlp1_multi` has one hidden
+   layer and several outputs.
+4. **Activations**, the curves that bend the numbers between two layers: `act_tanh` (the usual
+   choice), `act_softplus`, `act_silu`, `act_logistics`, `act_relu` and `act_identity`.
+5. **Helpers** for the data and the results, such as `standardize`, `one_hot`, `center` and `class_probs`.
+
+To see every function and template with its description:
+
+```sh
+laplace doc axon
+```
+
+## Example
+
+In [Your first model](/start/first-model/), we knew that a bean plant grows along an S-shaped curve. Suppose
+we did not know this. We let a small network with 8 hidden units find the curve:
+
+```laplace title="beans_net.laplace" {20,32}
+library {
+  import axon
+}
+
+data {
+  int<lower=1> N;
+  vector[N] day;
+  vector[N] cm;
+  int<lower=1> M;
+  vector[M] day_new;
+}
+
+transformed data {
+  // Standardise: mean 0 and standard deviation 1
+  matrix[N, 1] X = to_matrix(axon::standardize(day), N, 1);
+  matrix[M, 1] X_new = to_matrix(axon::standardize(day_new, mean(day), sd(day)), M, 1);
+  vector[N] y = axon::standardize(cm);
+}
+
+@use axon::mlp1_tanh_block(f, X, N, 1, 8, normal(0, 1));
+
+parameters {
+  real<lower=0> sigma;
+}
+
+model {
+  sigma ~ exponential(1);
+  y ~ normal(f, sigma);
+}
+
+generated quantities {
+  vector[M] f_new = axon::mlp1_tanh(X_new, f_W, f_b, f_v, 0);
+  vector[M] cm_new = mean(cm) + sd(cm) * f_new;   // back to centimetres
+}
+```
+
+- **`standardize`** gives the data mean 0 and standard deviation 1. The priors in `axon` expect
+  inputs of this size. New inputs must use the mean and standard deviation of the **old** ones, so we pass them.
+- **`mlp1_tanh_block`** writes the whole network. Its arguments are the name of the result (`f`), the inputs, the
+  number of rows, inputs and hidden units, and a prior for the size of the function. It
+  declares the weights `f_W`, `f_b` and `f_v`, their priors, and the vector `f`.
+- **`mlp1_tanh`** is the same network as a function. We call it with the same weights, but at new days.
+
+The data are the 13 measurements, and four days to predict:
+
+```json title="beans.json"
+{
+  "N": 13,
+  "day": [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39],
+  "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5],
+  "M": 4,
+  "day_new": [10, 20, 35, 60]
+}
+```
+
+```sh
+laplace sample beans_net.laplace --data beans.json --seed 1 --set target_accept=0.95
+```
+
+| Day | Predicted height (cm) | 90% interval |
+| --- | --- | --- |
+| 10 | 5.9 | 4.8 to 7.0 |
+| 20 | 29.9 | 28.6 to 31.0 |
+| 35 | 47.6 | 46.6 to 48.6 |
+| 60 | 49.9 | 44.0 to 56.3 |
+
+Between the measurements, the network is sure to about 1 cm. Day 60 is three weeks after the last
+one, and the interval is six times as wide: the network was never told that plants stop
+growing, so it does not pretend to know.
+
+(R-hat of the predictions was 1.00. 3 of the 4,000 draws were [divergent](/lapis/use/run/#the-summary), and
+56 without `target_accept=0.95`.)
+
+If you know the formula, use the formula. Its parameters mean something, and those of a network do not.
+
+## Next
+
+[A neural network, step by step](/libraries/official/axon-tutorial/) builds a network layer by layer, makes it
+deeper, and puts it inside a larger model.
+
+For pictures, sound and other signals, see [`argus`](/libraries/official/argus/).

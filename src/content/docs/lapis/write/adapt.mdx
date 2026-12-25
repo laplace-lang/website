@@ -1,0 +1,190 @@
+---
+title: "Tuning itself: @adapt"
+description: "Marking the values that warmup should learn."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A good kernel finds its own step size. You do not have to program this. You only **mark** the settings that warmup should learn, and Laplace does the rest.
+
+## Marking the step size
+
+```lapis title="walk.lapis" {3}
+kernel walk {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.234);
+  }
+  step {
+    vector[dim] q_new = q + eps * std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+Only the end of one line is new. The step stays as it was.
+
+| Part | Meaning |
+| --- | --- |
+| `@adapt( ... )` | "Warmup should learn this value." |
+| `step_size` | What kind of value it is: one where larger means bolder |
+| `target_accept = 0.234` | The goal: 23.4% of the suggestions should be accepted |
+| `= 1` before it | Now only the value at the **start** of warmup |
+
+During warmup, Laplace changes `eps` after each step: larger if too much is accepted, smaller if too little. After warmup, it is fixed. The page about [`adapt`](/lapis/combine/adapt/#how-it-finds-the-step-size) shows the formula.
+
+A kernel can have one value with this mark, and it must be a `real`.
+
+### Which goal should I choose?
+
+You know your kernel best. These values are good starting points:
+
+| Your kernel | `target_accept` |
+| --- | --- |
+| Random steps without the gradient | 0.234 |
+| One step with the gradient | 0.4 to 0.6 |
+| A long path, as in HMC | 0.8 |
+
+## Marking the scale
+
+If one parameter is around 0.1 and another around 100, a single step size cannot suit both. So we add a second value, with one number for each parameter:
+
+```lapis title="walk.lapis" {4,7}
+kernel walk {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, target_accept = 0.234);
+    vector<lower=0>[dim] m = rep_vector(1, dim) @adapt(metric);
+  }
+  step {
+    vector[dim] q_new = q + eps * sqrt(m) .* std_normal_rng(dim);
+    propose(q_new, 0);
+  }
+}
+```
+
+With `@adapt(metric)`, warmup sets `m` to the **variance** of each parameter. A step should be as long as the standard deviation, so we use `sqrt(m)`.
+
+`.*` multiplies two vectors element by element: the first with the first, the second with the second, and so on. (A `*` between two vectors is not allowed, as in Stan.)
+
+It makes a big difference. Here are the three versions on a model with one small and one large parameter:
+
+| | ESS of the worse parameter | R-hat |
+| --- | --- | --- |
+| Nothing marked | 8 | 1.49 |
+| Only `eps` marked | 6 | 1.88 |
+| Both marked | 3,827 | 1.00 |
+
+Marking only the step size does not help here, because no single value is right for both. This complete kernel is the same as the built-in `rwm`. With the same seed, it gives the same draws.
+
+### Where to use `m`
+
+It is easy to forget one place. Wherever the size of a parameter matters, the metric belongs there. For a kernel with the gradient:
+
+| Without metric | With metric |
+| --- | --- |
+| `eps * std_normal_rng(dim)` | `eps * sqrt(m) .* std_normal_rng(dim)` |
+| `0.5 * eps^2 * grad` | `0.5 * eps^2 * m .* grad` |
+| `normal_lpdf(q_new \| there, eps)` | `normal_lpdf(q_new \| there, eps * sqrt(m))` |
+
+The last line matters most. If you use `m` in the step, but forget it in the correction, the result is wrong.
+
+### All relations: a matrix
+
+If you mark a matrix instead of a vector, warmup learns how the parameters are **related**, too:
+
+```lapis
+matrix[dim, dim] S = identity_matrix(dim) @adapt(metric);
+```
+
+Then `S` is the covariance matrix. To make steps with this shape, multiply the random numbers by its Cholesky factor:
+
+```lapis
+vector[dim] q_new = q + eps * (cholesky_decompose(S) * std_normal_rng(dim));
+```
+
+This is called a **dense metric**. It helps if parameters are strongly related. But it has many more numbers to learn, so it needs a longer warmup. (This is experimental, and its form may still change.)
+
+## Using a marked kernel
+
+If you run the kernel directly, warmup learns the marked values:
+
+```sh
+laplace sample model.laplace --sampler walk.lapis
+```
+
+In a sampler file, you have to ask for it with the word [`adapt`](/lapis/combine/adapt/), as for a built-in kernel:
+
+```lapsampler
+rest : adapt(./walk.lapis);     // learns eps and m
+rest : ./walk.lapis;            // uses the default values
+```
+
+So the two words belong together: `@adapt` **in the kernel** says what *can* be learned. `adapt( ... )` **in the sampler file** says that it *should* be.
+
+The user can also change the goal, or switch off learning:
+
+```sh
+laplace sample model.laplace --sampler walk.lapis --set target_accept=0.4
+laplace sample model.laplace --sampler walk.lapis --set adapt=false --set eps=0.5
+```
+
+## If the kernel ends with `move`
+
+To reach 23.4%, Laplace has to know how often a step is accepted. With `propose`, it sees this itself. With `move`, it cannot, and `check` complains:
+
+```
+walk.lapis:3:27: this kernel ends in move(), which reports no acceptance probability, so @adapt(step_size) would shrink the step size to 0: report one with stat("accept", a) before move(), or ...
+```
+
+So you have to report the acceptance probability. This is what **`stat`** is for:
+
+```lapis {3}
+vector[dim] q_new = q + eps * std_normal_rng(dim);
+real a = fmin(1, exp(log_density(q_new) - lp));
+stat("accept", a);
+
+if (uniform_rng(0, 1) < a) {
+  move(q_new);
+} else {
+  move(q);
+}
+```
+
+`stat("accept", a)` means: "In this step, the acceptance probability was `a`." It does not change what the step does. You also find this value in the column `accept_stat__` of the result files.
+
+Report the **probability**, and not whether the point was accepted. A number such as 0.3 says more than a yes or no.
+
+### A goal of your own
+
+Some kernels do not accept or reject at all. You can then adapt the step size towards any number that you report. This kernel aims for steps with a length of about 2:
+
+```lapis {3,7}
+kernel walk {
+  tuning {
+    real<lower=0> eps = 1 @adapt(step_size, stat = "distance", target = 2, increases = true);
+  }
+  step {
+    vector[dim] d = eps * std_normal_rng(dim);
+    stat("distance", norm2(d));
+    propose(q + d, 0);
+  }
+}
+```
+
+| Part | Meaning |
+| --- | --- |
+| `stat = "distance"` | Use the number that the step reports under this name |
+| `target = 2` | The goal for this number |
+| `increases = true` | If `eps` gets larger, this number gets larger too. With `false`, it gets smaller. |
+
+The number must not be negative, and every step must report it. Not every number is suitable: it has to grow (or fall) steadily with the step size. (This is experimental.)
+
+## Why you should not write this yourself
+
+It is tempting to write your own rule for the step size into the kernel. But a kernel that changes itself while it samples is in general **wrong**, because the proof needs a kernel that stays the same. With `@adapt`, Laplace guarantees that all
+changes stop when warmup ends.
+
+If you really need to learn something else, there is a safe way. See [Remembering things](/lapis/advanced/memory/). There you also find `@adapt(trajectory_length)`, for kernels that keep their direction from one step to the next.
+
+<Aside type="tip">
+While you develop a kernel, start without `@adapt`. Test first that the kernel is correct with a fixed step size, and then let it tune itself.
+</Aside>

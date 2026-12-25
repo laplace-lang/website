@@ -3,6 +3,64 @@ title: "Choosing a backend"
 description: "Which backend fits which model."
 ---
 
-import Draft from '../../../components/Draft.astro';
+There are three ways to run a model. Start with the first, and move on only when you have a
+reason.
 
-<Draft planned={["Decision guide"]} />
+## The short answer
+
+1. **Stan with NUTS** ([Stan / NUTS](/backends/stan/)). Write a `.laplace` file, run
+   `laplace build`, and sample with CmdStan, `cmdstanr` or CmdStanPy. This fits almost every
+   model.
+2. **Another sampler, on the processor** ([Running a sampler](/lapis/use/run/)). Same model,
+   same `.stan` file, but `laplace sample --sampler ...`. For posteriors where NUTS struggles,
+   for example with several peaks.
+3. **JAX** ([The JAX backend](/backends/jax/)). The model written a second time as a
+   [target](/backends/target/), and `laplace sample --backend jax`. For models where a single
+   evaluation is expensive, and you have a graphics card.
+
+## Side by side
+
+| | Stan, NUTS | `laplace sample`, processor | `laplace sample --backend jax` |
+| --- | --- | --- | --- |
+| The model | `.laplace` or `.stan` | `.laplace` or `.stan` | a `target { }`, or a JAX function |
+| Stan's types (`simplex`, `cholesky_factor_corr`, ...) | yes | yes | [the most common ones](/lapis/laplace/data/#parameters) |
+| `generated quantities` | yes | yes | no |
+| NUTS | yes | yes | not yet |
+| Your own kernels | — | yes | if marked `: jax` |
+| Different kernels for different parameters | — | yes | no |
+| `population { }`, `init { optimize }` | — | yes | no |
+| Graphics card | no | no | yes |
+| Data in batches (`sgld`, `sghmc`) | no | no | yes, experimental |
+| Time before the first draw | compiling C++, once | compiling C++, once | 3 to 14 seconds, every run |
+
+## Questions to ask
+
+**Is my model already in Stan, and does NUTS work?** Then stay with Stan. Nothing on this site
+is meant to replace it.
+
+**Does NUTS report divergences, or do chains disagree?** First try to reparameterise the
+model: this is usually the real fix. If the shape of the posterior is the problem, try another
+sampler on the processor. [Why other samplers](/lapis/why/) explains which one fits which
+shape. The model stays as it is.
+
+**Does one evaluation of the log density take long?** That means a lot of data, or large
+matrices. Then JAX on a graphics card can be faster. In our measurements, a logistic regression
+with 50,000 observations ran almost 10 times faster, in 32-bit. A small model, like eight
+schools, was much slower: JAX needs several seconds just to start. The numbers are on
+[the JAX page](/backends/jax/#is-it-faster).
+
+**Is the data so large that even one evaluation is too slow?** Batches can give a first
+answer, but it is approximate, and for most models not faster in the end.
+[Large data: batch](/backends/batches/) shows when it pays.
+
+**Is my model a neural network?** JAX, a target, and `sgld` or a kernel of your own. Expect to
+compare against a long run, because short runs give too little uncertainty.
+
+## Moving between them
+
+- **Stan → another sampler:** nothing to change. Pass the same `.laplace` or `.stan` file to
+  `laplace sample`.
+- **Stan → JAX:** [write the model as a target](/lapis/stan/translate/), and run both once on the same data. The means and
+  standard deviations should agree within their random error. All the examples on
+  [the target page](/backends/target/) were checked like this.
+- **Back:** the Stan model is never changed by any of this, so you can always return to it.

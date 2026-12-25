@@ -1,0 +1,174 @@
+---
+title: "argus"
+description: "Layers for small Bayesian convolutional networks: pictures, sound and sensor signals."
+---
+
+A **convolutional neural network** (CNN) is a network for data with neighbours: the pixels of a
+picture, or the moments of a sound. It looks at the data through small **filters**, which move over
+the whole picture. So it only has to learn once what an edge looks like, and not again at every place.
+
+`argus` gives you the layers of such a network as [Lapis](/lapis/write/language/) functions, together with
+likelihoods and priors. You combine them in a [target](/backends/target/), and get a posterior for all weights.
+
+|  |  |
+| --- | --- |
+| **Add it** | `laplace add argus` |
+| **Version** | 0.1.0 |
+| **License** | MIT |
+| **Author** | Metodi Latinov |
+| **Code** | [github.com/mlatinov/lapis-argus](https://github.com/mlatinov/lapis-argus) |
+| **Tests** | 25, covering every function |
+| **Runs on** | The [JAX backend](/backends/jax/), on a processor or a graphics card. Needs Laplace 0.7. |
+
+`argus` is a [model package](/lapis/laplace/packages/): its functions are written in Lapis, not in Stan. You cannot import it in
+a Stan or `.laplace` model. For a network inside such a model, use [`axon`](/libraries/official/axon/).
+
+## What is inside
+
+| Group | Functions |
+| --- | --- |
+| **Convolutions** | `conv`, and its two cheaper parts `conv_depthwise` (looks at the neighbours) and `conv_pointwise` (mixes the channels) |
+| **Making maps smaller** | `pool` (means), `pool_max` (maxima of 2 x 2 windows) |
+| **Other layers** | `dense` (every input to every output), `norm_layer` (gives each row mean 0 and variance 1) |
+| **Activations** | `act_silu` (the usual choice), `act_gelu`, `act_relu`, `act_leaky_relu` |
+| **Likelihoods** | `class_loglik` (one true class), `label_loglik` (several yes/no labels), and `class_probs` for the probabilities |
+| **Priors** | `prior_weights`, `prior_bias`, `prior_heavy` (a few large weights), `prior_smooth` (neighbouring cells of a filter are alike) |
+
+To see how a function is used:
+
+```sh
+laplace doc argus::conv
+```
+
+## Example
+
+We have 150 noisy pictures of stripes, with 8 x 8 pixels each. The stripes are horizontal, vertical or
+diagonal, and start at different places. Which kind is a new picture?
+
+The network has three steps: 8 filters of 3 x 3 pixels, the mean of each filter over the whole picture, and a
+score for each kind.
+
+```lapis title="stripes.lapis"
+library {
+  import argus
+}
+
+functions {
+  // The network: pictures in, one score for each kind out.
+  matrix scores(matrix X, matrix E, matrix P,
+                matrix W1, vector b1, matrix W2, vector b2) {
+    int n = rows(X);
+    matrix[n, 36 * 8] A = argus::act_silu(argus::conv(X, E, W1, b1));  // 6 x 6 places, 8 filters
+    matrix[n, 8] S = argus::pool(A, P);                                // the mean of each filter
+    return argus::dense(S, W2, b2);                                    // 3 scores
+  }
+
+  real stripes(matrix X, matrix Y, matrix E, matrix P,
+               matrix W1, vector b1, matrix W2, vector b2) {
+    return argus::prior_weights(W1, 1.4) + argus::prior_bias(b1, 1)
+         + argus::prior_weights(W2, 5) + argus::prior_bias(b2, 1)
+         + argus::class_loglik(scores(X, E, P, W1, b1, W2, b2), Y);
+  }
+}
+```
+
+- **`scores`** is the network. It takes the pictures and the weights, and returns 3 scores for each picture.
+- **`stripes`** is the log density: a prior for each group of weights, and the likelihood of the true kinds.
+- **`E` and `P`** are tables of 0s and fixed numbers. `E` tells `conv` which pixels a filter sees at each place, and `P` tells
+  `pool` which places to average. You make them once, in Python.
+
+The sampler file declares the data and the weights. The `multiplier` is the scale of the prior, and helps the sampler. The
+[tutorial](/libraries/official/argus-tutorial/#why-the-multiplier) explains it:
+
+```lapsampler title="stripes.lapsampler"
+sampler stripes {
+  target {
+    data {
+      int<lower=1> N;
+      matrix[N, 64] X;          // pictures, 8 x 8 pixels
+      matrix[N, 3] Y;           // 1 for the true kind, 0 elsewhere
+      matrix[36 * 9, 64] E;     // 36 places, 9 filter cells
+      matrix[1, 36] P;
+    }
+    parameters {
+      matrix<multiplier=1.4 / 3>[8, 9] W1;     // 8 filters of 3 x 3
+      vector[8] b1;
+      matrix<multiplier=5 / 2.83>[3, 8] W2;    // 3 kinds, 8 filters
+      vector[3] b2;
+    }
+    log_density = ./stripes.lapis::stripes(X, Y, E, P, W1, b1, W2, b2);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+`argus` does not contain Python code. So we write the two small functions that prepare the data ourselves. You can copy this file into your
+projects:
+
+```python title="operators.py"
+import numpy as np
+
+def patches(grid, kernel, stride=1, pad=0):
+    """The operator E: one row for each (place, filter cell), one column for each pixel."""
+    (H, W), (kh, kw) = grid, kernel
+    Ho = (H + 2 * pad - kh) // stride + 1
+    Wo = (W + 2 * pad - kw) // stride + 1
+    E = np.zeros((Ho * Wo * kh * kw, H * W))
+    for co in range(Wo):                      # the places
+        for ro in range(Ho):
+            for dj in range(kw):              # the cells of the filter
+                for di in range(kh):
+                    r, c = ro * stride + di - pad, co * stride + dj - pad
+                    if 0 <= r < H and 0 <= c < W:
+                        E[(ro + Ho * co) + Ho * Wo * (di + kh * dj), r + H * c] = 1
+    return E, (Ho, Wo)
+
+def flat(pictures):
+    """n x H x W pictures to n x (H W): down each column, one column after the other."""
+    return pictures.transpose(0, 2, 1).reshape(len(pictures), -1)
+```
+
+```python title="make_data.py"
+import numpy as np
+from operators import patches, flat
+
+rng = np.random.default_rng(1)
+
+def stripes(n):
+    kind = rng.integers(0, 3, n)              # 0 horizontal, 1 vertical, 2 diagonal
+    shift = rng.integers(0, 4, n)             # where the first stripe starts
+    row, col = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
+    along = np.stack([row, col, row + col])[kind]
+    clean = ((along + shift[:, None, None]) % 4 < 2) * 2.0 - 1.0
+    return clean + rng.normal(0, 1, (n, 8, 8)), kind
+
+pictures, kind = stripes(150)
+new_pictures, new_kind = stripes(500)
+
+E, (Ho, Wo) = patches((8, 8), (3, 3))         # 3 x 3 filters: 6 x 6 places
+P = np.full((1, Ho * Wo), 1 / (Ho * Wo))      # the mean over all places
+
+np.savez("data.npz", N=150, X=flat(pictures), Y=np.eye(3)[kind], E=E, P=P)
+np.savez("new.npz", X=flat(new_pictures), kind=new_kind)
+```
+
+Then run it:
+
+```sh
+python make_data.py
+laplace sample --sampler stripes.lapsampler --backend jax --data data.npz \
+  --chains 4 --warmup 5000 --draws 80000 --thin 80 --seed 1 --output-format npz
+```
+
+This takes about a minute on a laptop processor. We then predicted 500 new pictures, by averaging the probabilities of all draws. The network named the
+right kind for **all 500**. For the first picture, it said 9% horizontal, 85% vertical and 6% diagonal, and it was vertical.
+
+The run ends with a warning: R-hat is 1.11 for one of the weights. The filters can change places without changing the result, so the single weights mean little.
+The R-hat of the 1,500 predicted probabilities was at most 1.03. How to calculate the predictions is [step 6 of the tutorial](/libraries/official/argus-tutorial/#step-6-predict-new-pictures).
+
+## Next
+
+[A CNN, step by step](/libraries/official/argus-tutorial/) explains what `E` is and where every size comes from. It then combines several layers into a network that
+reads handwritten digits.

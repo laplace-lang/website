@@ -102,7 +102,14 @@ export default defineConfig({
 						'libraries/publishing',
 						{
 							label: 'Official libraries',
-							items: ['libraries/official', 'libraries/official/gaussian-process'],
+							items: [
+								'libraries/official',
+								'libraries/official/gaussian-process',
+								'libraries/official/axon',
+								'libraries/official/axon-tutorial',
+								'libraries/official/argus',
+								'libraries/official/argus-tutorial',
+							],
 						},
 					],
 				},

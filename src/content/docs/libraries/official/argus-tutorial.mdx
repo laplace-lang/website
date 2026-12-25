@@ -1,0 +1,443 @@
+---
+title: "A CNN, step by step"
+description: "Build a Bayesian convolutional network with argus that reads handwritten digits, and combine its layers in other ways."
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+In this tutorial, we build a convolutional network with [`argus`](/libraries/official/argus/) that reads handwritten digits. Because it is Bayesian, it
+also tells us when it cannot read one.
+
+You need the [JAX backend](/backends/jax/#setup), and you should know [what a target is](/backends/target/). For the Python scripts, install the
+packages `numpy`, `scikit-learn` and `arviz`.
+
+## The idea
+
+A picture of a digit has 8 x 8 pixels. Our network turns it into 10 scores, one for each digit, in three steps:
+
+| Step | Layer | What comes out | Numbers per picture |
+| --- | --- | --- | --- |
+| | The picture | 8 x 8 places, 1 channel | 64 |
+| 1 | Convolution with 4 filters | 8 x 8 places, 4 channels | 256 |
+| 2 | Convolution with 8 filters | 3 x 3 places, 8 channels | 72 |
+| 3 | Dense layer | 10 scores | 10 |
+
+Two words appear everywhere:
+
+- A **place** is a position where a filter looks at the picture.
+- A **channel** is the result of one filter, at all places. With 4 filters, there are 4 numbers at each place, so 4 channels.
+
+The first layer finds simple things, such as edges. The second one sees the results of the first, so it can find combinations of edges, such as corners.
+The places become fewer, and the channels more.
+
+## Step 1: how a picture is stored
+
+In `argus`, the result of every layer is a matrix with **one row for each picture**, and *places x channels* columns:
+
+$$
+\text{columns} = \text{places} \times \text{channels} .
+$$
+
+In a row, first come all places of channel 1, then all places of channel 2, and so on. The places go **down** the first column of the picture, then down the
+second one. For a picture with 2 rows and 3 columns, this is the order:
+
+```
+1  3  5
+2  4  6
+```
+
+The function `flat` in [`operators.py`](/libraries/official/argus/#example) puts pictures into this order.
+
+## Step 2: what a filter sees
+
+A filter of 3 x 3 has 9 **cells**, so 9 weights for each channel that it looks at. At each place, it multiplies the 9 pixels under it by its weights, and adds them up.
+
+`argus` has to know which pixels lie under the filter at each place. This is the matrix `E`, the **operator**. It has one row for each pair of a place and a cell, and one
+column for each pixel. Each row has a single 1, at the pixel that this cell sees. It is data, and never changes. The function `patches` in
+[`operators.py`](/libraries/official/argus/#example) makes it, and you choose three things:
+
+| Setting | Meaning |
+| --- | --- |
+| `kernel` | The size of the filter, such as `(3, 3)` |
+| `stride` | How far the filter moves from one place to the next. With 2, it skips every other one, so there are fewer places. |
+| `pad` | How many empty pixels to add around the picture. With 1, a 3 x 3 filter can also sit at the edge. |
+
+These settings decide how many places there are, in each direction:
+
+$$
+\text{places} = \left\lfloor \frac{\text{size} + 2 \cdot \text{pad} - \text{kernel}}{\text{stride}} \right\rfloor + 1 .
+$$
+
+For our two layers:
+
+- Layer 1, with `stride=1` and `pad=1`: $(8 + 2 - 3) / 1 + 1 = 8$. So 8 x 8 = 64 places, as many as pixels.
+- Layer 2, with `stride=2` and `pad=0`: $(8 - 3) / 2 + 1 = 3.5$, rounded down to 3. So 3 x 3 = 9 places.
+
+Now we can prepare the data. scikit-learn has 1,797 digits. We learn from 1,000, and keep the other 797 for the test:
+
+```python title="make_data.py"
+import numpy as np
+from sklearn.datasets import load_digits
+from operators import patches, flat
+
+digits = load_digits()
+X = flat(digits.images) / 8 - 1                      # from 0..16 to -1..1
+Y = np.eye(10)[digits.target]
+order = np.random.default_rng(1).permutation(len(X))
+train, test = order[:1000], order[1000:]
+
+E1, grid1 = patches((8, 8), (3, 3), stride=1, pad=1)
+E2, grid2 = patches(grid1, (3, 3), stride=2)
+print("layer 1:", grid1, " layer 2:", grid2)
+
+# For the network with a residual block, at the end of the tutorial
+E3, grid3 = patches((8, 8), (3, 3), stride=2, pad=1)       # 4 x 4 places
+E4, grid4 = patches(grid3, (3, 3), stride=1, pad=1)        # still 4 x 4
+windows, grid5 = patches(grid4, (2, 2), stride=2)          # 2 x 2
+P = windows.reshape(4, 4, 16).mean(axis=0)                 # the mean of each window
+
+np.savez("data.npz", N=1000, X=X[train], Y=Y[train], E1=E1, E2=E2,
+         E3=E3, E4=E4, P=P)
+np.savez("test.npz", X=X[test], digit=digits.target[test])
+```
+
+```
+layer 1: (8, 8)  layer 2: (3, 3)
+```
+
+`Y` has a row for each picture, with a 1 for the true digit. We need `E3`, `E4` and `P` only at the end of this page.
+
+## Step 3: combine the layers
+
+Each layer is one line, and takes the result of the line before:
+
+```lapis title="digits.lapis"
+library {
+  import argus
+}
+
+functions {
+  matrix scores(matrix X, matrix E1, matrix E2,
+                matrix W1, vector b1, matrix W2, vector b2, matrix W3, vector b3) {
+    int n = rows(X);
+    matrix[n, 64 * 4] A1 = argus::act_silu(argus::conv(X, E1, W1, b1));
+    matrix[n, 9 * 8] A2 = argus::act_silu(argus::conv(A1, E2, W2, b2));
+    return argus::dense(A2, W3, b3);
+  }
+
+  real prior(matrix W1, vector b1, matrix W2, vector b2, matrix W3, vector b3) {
+    return argus::prior_weights(W1, 1.4) + argus::prior_bias(b1, 1)
+         + argus::prior_weights(W2, 1.4) + argus::prior_bias(b2, 1)
+         + argus::prior_weights(W3, 1.4) + argus::prior_bias(b3, 1);
+  }
+
+  real digits(matrix X, matrix Y, matrix E1, matrix E2,
+              matrix W1, vector b1, matrix W2, vector b2, matrix W3, vector b3) {
+    return prior(W1, b1, W2, b2, W3, b3)
+         + argus::class_loglik(scores(X, E1, E2, W1, b1, W2, b2, W3, b3), Y);
+  }
+}
+```
+
+Let us read the first line of `scores` from the inside to the outside. `conv` moves the filters `W1` over the pictures `X`, at the places in `E1`, and adds
+the biases `b1`. `act_silu` bends the result. Without it, two convolutions in a row could do no more than a single one. The result `A1` has 64 places and 4 channels.
+
+The other two functions are the model around the network:
+
+- **`prior_weights(W, s)`** is a normal prior, and divides its scale by the square root of the number of inputs. So the
+  size of the results stays about the same from layer to layer. 1.4 is a good value before `act_silu`.
+- **`class_loglik`** turns the scores into probabilities, and adds up the logarithms for the true digits.
+
+## Step 4: the sizes of the weights
+
+The weights are declared in the sampler file. This is where mistakes happen, so here is the rule for each layer:
+
+| Layer | Rows of `W` | Columns of `W` | Length of `b` |
+| --- | --- | --- | --- |
+| `conv` | channels after | cells x channels before | channels after |
+| `conv_depthwise` | channels | cells | channels |
+| `conv_pointwise` | channels after | channels before | channels after |
+| `dense` | outputs | all columns before (places x channels) | outputs |
+
+An operator `E` has *places after x cells* rows, and *places before* columns.
+
+```lapsampler title="digits.lapsampler"
+sampler digits {
+  target {
+    data {
+      int<lower=1> N;
+      matrix[N, 64] X;            // 8 x 8 pixels
+      matrix[N, 10] Y;            // 1 for the true digit, 0 elsewhere
+      matrix[64 * 9, 64] E1;      // 64 places x 9 cells, 64 places before
+      matrix[9 * 9, 64] E2;       // 9 places x 9 cells, 64 places before
+    }
+    parameters {
+      matrix<multiplier=1.4 / 3>[4, 9 * 1] W1;      // 4 filters, 9 cells x 1 channel
+      vector[4] b1;
+      matrix<multiplier=1.4 / 6>[8, 9 * 4] W2;      // 8 filters, 9 cells x 4 channels
+      vector[8] b2;
+      matrix<multiplier=1.4 / 8.5>[10, 9 * 8] W3;   // 10 digits, 9 places x 8 channels
+      vector[10] b3;
+    }
+    log_density = ./digits.lapis::digits(X, Y, E1, E2, W1, b1, W2, b2, W3, b3);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+We write `9 * 4` and not 36, because then you can still see where the number comes from. Altogether, the network has 1,066 weights and biases.
+
+### Why the multiplier?
+
+The priors in `digits.lapis` have very different scales. For `W1`, it is $1.4 / \sqrt{9} \approx 0.47$, and for `W3` only $1.4 / \sqrt{72} \approx 0.16$. But the sampler starts
+every parameter between −2 and 2. For `W3`, this is up to 12 standard deviations away from 0, and the chains need very long to come back.
+
+With `<multiplier=...>`, the sampler works with standardised weights, and multiplies them by this number. This is the
+[non-centred form](/lapis/laplace/data/#non-centred-parameters). The model stays exactly the same, and `digits.lapis` does not change. Use $s / \sqrt{\text{columns of } W}$, with the
+same $s$ as in the prior. A multiplier cannot contain `sqrt`, so we write 6 for $\sqrt{36}$, and 8.5 for $\sqrt{72}$. It does not have to be exact.
+
+This is not a detail. In a first, larger version of this network (16 filters in the second layer), without the multiplier, the chains were still far away from the posterior after 8,000 steps.
+
+<Aside type="caution" title="Check the sizes yourself">
+Laplace checks the data against your declarations. But inside a function, it does not check that a matrix has the size that you declared: a wrong
+`matrix[n, 64 * 16] A1 = ...` runs without a message. So calculate the sizes on paper first, like the table at the top of this page.
+</Aside>
+
+## Step 5: run it
+
+```sh
+python make_data.py
+laplace sampler check digits.lapsampler
+laplace sample --sampler digits.lapsampler --backend jax --data data.npz \
+  --chains 4 --warmup 2000 --draws 10000 --thin 50 --seed 1 \
+  --precision float32 --output-format npz --output-dir run
+```
+
+The check warns about loops in `argus/models/outputs.lapis`. These loops go over the 10 digits, not over the pictures, so they are short, and you can ignore the warnings.
+
+`--precision float32` calculates with [32-bit numbers](/backends/jax/#single-precision), which is faster. The run took 65 seconds on a laptop processor, without a graphics card.
+
+## Step 6: predict new pictures
+
+A target has no `generated quantities`, so we calculate the predictions in Python. For this, we need the layers once more:
+
+```python title="network.py"
+import numpy as np
+
+def conv(A, E, W, b):
+    """The same as argus::conv, for one set of weights."""
+    L, n, Co = E.shape[1], len(A), len(W)
+    C = A.shape[1] // L                                       # channels before
+    K = W.shape[1] // C                                       # cells of a filter
+    seen = (A.reshape(n, C, L) @ E.T).reshape(n, C, K, -1)    # what each filter sees
+    Z = np.einsum("nckl,ock->nol", seen, W.reshape(Co, C, K), optimize=True)
+    return (Z + b[:, None]).reshape(n, -1)
+
+def silu(Z):
+    return Z / (1 + np.exp(-Z))
+
+def dense(A, W, b):
+    return A @ W.T + b
+
+def softmax(F):
+    e = np.exp(F - F.max(axis=-1, keepdims=True))
+    return e / e.sum(axis=-1, keepdims=True)
+```
+
+Each saved draw is a complete network. We ask all of them, and take the average of their probabilities:
+
+```python title="predict.py"
+import arviz as az
+import numpy as np
+from network import conv, dense, silu, softmax
+
+data, test = np.load("data.npz"), np.load("test.npz")
+draws = np.load("run/digits.npz")
+
+def scores(X, W1, b1, W2, b2, W3, b3):
+    A1 = silu(conv(X, data["E1"], W1, b1))
+    A2 = silu(conv(A1, data["E2"], W2, b2))
+    return dense(A2, W3, b3)
+
+names = ["W1", "b1", "W2", "b2", "W3", "b3"]
+chains, kept = draws["b1"].shape[:2]
+
+# One table of probabilities for each draw: chain, draw, picture, digit
+p = np.array([[softmax(scores(test["X"], *(draws[name][c, d] for name in names)))
+               for d in range(kept)] for c in range(chains)])
+
+mean = p.mean(axis=(0, 1))                    # average over all draws
+guess, sure = mean.argmax(axis=1), mean.max(axis=1)
+right = guess == test["digit"]
+print(f"right: {right.mean():.1%}")
+for low, high in [(0, 0.5), (0.5, 0.9), (0.9, 0.99), (0.99, 1.01)]:
+    group = (sure >= low) & (sure < high)
+    print(f"{low:.2f} to {min(high, 1):.2f}: {group.sum()} pictures, {right[group].mean():.1%} right")
+
+rhat = az.rhat(az.from_dict({"posterior": {"p": p}}))["p"].values
+of_true = rhat[np.arange(len(mean)), test["digit"]]
+print("R-hat:", np.quantile(of_true, [0.5, 0.95]).round(2))
+```
+
+```
+right: 97.2%
+0.00 to 0.50: 30 pictures, 46.7% right
+0.50 to 0.90: 217 pictures, 97.2% right
+0.90 to 0.99: 359 pictures, 100.0% right
+0.99 to 1.00: 191 pictures, 100.0% right
+R-hat: [1.31 1.65]
+```
+
+The network reads 97.2% of the new digits correctly. Two things are more interesting than this number:
+
+- **It knows when it does not know.** For the 550 pictures where it was at least 90% sure, it made no mistake. For the 30 pictures where no digit reached 50%,
+  about half of the answers were wrong. In practice, you would give these 30 to a person.
+- **The average is better than its parts.** A single draw is right for 92 to 94% of the pictures. The average over all draws reaches 97%, because the draws make
+  different mistakes.
+
+<Aside type="note" title="Is a CNN needed here?">
+For these small, centred pictures, no: a logistic regression on the 64 pixels reached 97.1%. We use them because they are easy to understand and
+quick to run. The filters pay off when the same thing can appear at different places, as in the [stripes](/libraries/official/argus/#example).
+</Aside>
+
+### Have the chains converged?
+
+**No.** The last line shows the R-hat of the probability of the true digit. For half of the pictures it is above 1.31, and it should be below 1.01. The four chains
+still disagree about how sure they are.
+
+How much does it matter? We ran the same network with 5,000 warmup steps and 60,000 draws:
+
+| | 10,000 draws | 60,000 draws |
+| --- | --- | --- |
+| Right | 97.2% | 97.4% |
+| R-hat of the predictions: median, and 95% are below | 1.31, 1.65 | 1.09, 1.22 |
+
+Both runs gave the same answer for 99.4% of the pictures, and the probability of the true digit changed by 0.026 on average. So the **answers** are stable, but the
+**probabilities** are still approximate. This is normal for networks of this size: `mala` moves slowly, and [NUTS does not run on JAX yet](/backends/jax/#which-samplers-run-on-it).
+If the exact probabilities matter, run it much longer, or use a smaller network.
+
+## Other ways to combine the layers
+
+You can change the network without starting again. Only three things have to fit: the line in `scores`, the declaration of its weights, and their prior.
+
+**A different way to make the maps smaller.** Instead of `stride=2`, you can average windows of 2 x 2 places with `pool`. It has no weights.
+
+**A cheaper convolution.** A normal convolution looks at the neighbours and mixes the channels at the same time. You can do one after the other:
+`conv_depthwise` has one filter for each channel, and `conv_pointwise` then mixes the channels at each place. From 8 channels to 8, this needs
+$8 \times 9 + 8 \times 8 = 136$ weights instead of $8 \times 9 \times 8 = 576$.
+
+**A residual block.** In a deeper network, let each block **add** something to its input, instead of replacing it. A block that is not needed can stay near 0. The input and the output
+must have the same size.
+
+This network uses all three:
+
+```lapis title="residual.lapis" {7-13,20-21}
+library {
+  import argus
+}
+
+functions {
+  // Normalise, bend, look at the neighbours, mix the channels, and add the result to the input.
+  matrix block(matrix A, matrix E, matrix V, vector a, matrix U, vector u) {
+    int n = rows(A);
+    int D = cols(A);
+    matrix[n, D] Z = argus::act_silu(argus::norm_layer(A, 1e-5));
+    matrix[n, D] S = argus::act_silu(argus::conv_depthwise(Z, E, V, a));
+    return A + argus::conv_pointwise(S, U, u);
+  }
+
+  matrix residual_scores(matrix X, matrix E3, matrix E4, matrix P,
+                         matrix W1, vector b1, matrix V, vector a,
+                         matrix U, vector u, matrix W3, vector b3) {
+    int n = rows(X);
+    matrix[n, 16 * 8] A1 = argus::conv(X, E3, W1, b1);       // 4 x 4 places, 8 channels
+    matrix[n, 16 * 8] A2 = block(A1, E4, V, a, U, u);        // the same shape
+    matrix[n, 4 * 8] A3 = argus::pool(argus::act_silu(A2), P);   // 2 x 2 places
+    return argus::dense(A3, W3, b3);
+  }
+
+  real residual(matrix X, matrix Y, matrix E3, matrix E4, matrix P,
+                matrix W1, vector b1, matrix V, vector a,
+                matrix U, vector u, matrix W3, vector b3) {
+    return argus::prior_weights(W1, 1.4) + argus::prior_bias(b1, 1)
+         + argus::prior_weights(V, 1.4) + argus::prior_bias(a, 1)
+         + argus::prior_weights(U, 1.4) + argus::prior_bias(u, 1)
+         + argus::prior_weights(W3, 1.4) + argus::prior_bias(b3, 1)
+         + argus::class_loglik(residual_scores(X, E3, E4, P, W1, b1, V, a, U, u, W3, b3), Y);
+  }
+}
+```
+
+`block` is a function of our own, made of five functions from `argus`. For a deeper network, call it again with other weights:
+
+```lapis
+matrix[n, 16 * 8] A2 = block(A1, E4, V1, a1, U1, u1);
+matrix[n, 16 * 8] A3 = block(A2, E4, V2, a2, U2, u2);
+```
+
+The sampler file declares the new weights, with the rules from step 4:
+
+```lapsampler title="residual.lapsampler"
+sampler residual {
+  target {
+    data {
+      int<lower=1> N;
+      matrix[N, 64] X;
+      matrix[N, 10] Y;
+      matrix[16 * 9, 64] E3;      // 4 x 4 places after, 64 before
+      matrix[16 * 9, 16] E4;      // 4 x 4 places after, 4 x 4 before
+      matrix[4, 16] P;            // 2 x 2 places after, 4 x 4 before
+    }
+    parameters {
+      matrix<multiplier=1.4 / 3>[8, 9 * 1] W1;     // the first convolution: 8 filters
+      vector[8] b1;
+      matrix<multiplier=1.4 / 3>[8, 9] V;          // depthwise: one filter for each channel
+      vector[8] a;
+      matrix<multiplier=1.4 / 2.8>[8, 8] U;        // pointwise: 8 channels to 8
+      vector[8] u;
+      matrix<multiplier=1.4 / 5.7>[10, 4 * 8] W3;    // 10 digits, 4 places x 8 channels
+      vector[10] b3;
+    }
+    log_density = ./residual.lapis::residual(X, Y, E3, E4, P, W1, b1, V, a, U, u, W3, b3);
+  }
+  kernel {
+    rest : mala();
+  }
+}
+```
+
+`P` is the operator for `pool`. It has one row for each place after, and one column for each place before. `make_data.py` calculates it from the operator of a 2 x 2 filter. For the deeper network above, `E4` is the operator of every block, because the grid does not change.
+
+With the same settings as before, this network read 90.7% of the digits correctly, so it is **worse** than the first one. It has only 562 weights and biases, and it moves even more slowly:
+the median R-hat of its predictions was 1.95. It also took over four minutes. For such small pictures, the simple network is the better choice. Blocks like this one are made for deeper networks and larger
+pictures. The example shows how the pieces fit together, and that you should always compare.
+
+## Sound and sensors
+
+A signal over time is a picture with a single column. So a sound with 1,000 values is a grid of `(1000, 1)`, and a filter over 9 values is a kernel of `(9, 1)`:
+
+```python
+E, places = patches((1000, 1), (9, 1), stride=4)
+```
+
+Several sensors that measure at the same time are the **channels** of this picture. Everything else on this page stays the same.
+
+## A recipe
+
+<Steps>
+
+1. **Write down the table** of places and channels, layer by layer.
+
+2. **Make an operator** with `patches` for each convolution that has another grid, filter, stride or padding.
+
+3. **Write `scores`**, with one line for each layer, and an activation after each convolution.
+
+4. **Declare the weights** with the table from step 4. Give each group a prior, and a `multiplier` of the same size.
+
+5. **Start small**, with few filters and a short run, to see if everything fits. Then make it longer.
+
+6. **Test it on new pictures**, and look at the R-hat of the predictions.
+
+</Steps>

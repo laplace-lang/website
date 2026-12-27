@@ -147,7 +147,7 @@ For a simple model with 10 independent parameters, this effort is wasted. There,
 
 The second and third lines belong together. WALNUTS takes the smallest number $k$ with probability 2/3, and $k + 1$ with probability 1/3. So if the answer on the way back is different by one, the way back is still *possible*, only less likely. This is handled with a weight, and so fewer paths are wasted.
 
-The complete kernel is [`walnuts.lapis`](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/walnuts.lapkernel) in laplace-nexus. With this page, you can read it. Its functions `micro` and `macro_step` do what `halvings` and our loop do here.
+The complete kernel is [`walnuts.lapis`](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/walnuts.lapis) in laplace-nexus. With this page, you can read it. Its functions `micro` and `macro_step` do what `halvings` and our loop do here.
 
 ## When to use it
 

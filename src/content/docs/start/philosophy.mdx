@@ -89,9 +89,10 @@ If no existing method does what you need, you can write your own. You can then s
 library, just like a function, so that others can try it on their models.
 
 <Aside type="caution">
-The sampler levels are still experimental, and they are meant for exploring. For most models
-NUTS is the best choice. A combination that you made yourself can give wrong answers, so
-always check its results. [Why custom samplers](/lapis/why/) helps you to decide.
+The sampler levels are still experimental: details may change between versions. A kernel that you
+wrote yourself can also contain a mistake that no error message shows. Laplace has
+[a test for that](/lapis/share/testing/), which compares it with known answers.
+[Why custom samplers](/lapis/why/) shows what you can do with them.
 </Aside>
 
 ## What we promise

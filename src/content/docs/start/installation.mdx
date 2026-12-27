@@ -52,7 +52,7 @@ If there is no ready-made version for your computer, you can build Laplace yours
 need [Rust](https://rustup.rs) for this:
 
 ```sh
-cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.2 laplace
 ```
 
 </TabItem>
@@ -65,7 +65,7 @@ laplace --version
 ```
 
 ```
-laplace 0.7.0
+laplace 0.7.2
 ```
 
 If you see a version number, you are done with this step.
@@ -190,7 +190,7 @@ open the resulting `.stan` file with CmdStanPy: see [Laplace from Python](/tooli
 ## Custom samplers
 
 <Aside type="note">
-This part is optional and experimental. If you are new to Laplace, skip it.
+This part is optional and experimental. You can add it at any time; your models do not change.
 </Aside>
 
 [Custom samplers](/lapis/why/) need a second program, `laplace-sample`. It should have
@@ -198,7 +198,7 @@ the same version as Laplace. For now you have to build it yourself, with
 [Rust](https://rustup.rs):
 
 ```sh
-cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.0 laplace-sample
+cargo install --locked --git https://github.com/laplace-lang/laplace --tag v0.7.2 laplace-sample
 ```
 
 ## Update Laplace

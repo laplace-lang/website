@@ -144,7 +144,7 @@ You can see both sides:
 - The last run is **20 times as fast** as our SGLD. SGLD fails at half of this speed. And its effective sample size is 10 times better.
 - But it is also **less exact**. At places with data, the uncertainty is more than twice as large as it should be.
 
-So the choice is always between speed and accuracy. For this small network, NUTS is [still better](/lapis/advanced/examples/sgld/#is-it-right). But if you need a rough picture of a large model, the last line is attractive. If the numbers must be right, take smaller steps.
+So you choose between speed and accuracy. If you need a rough picture of a large model, the last line is attractive. If the numbers must be right, take smaller steps, or use an exact sampler where the model is [small enough](/lapis/advanced/examples/sgld/#is-it-right).
 
 ## Choosing the two settings
 
@@ -171,7 +171,7 @@ In a logistic regression, it worked well, like `sgld`. On the network from the S
 - **Bayesian neural networks**, especially if you already know good settings from training.
 - **If SGLD is too slow**, and you have to make its steps tiny to keep it stable.
 
-For normal statistical models, everything from the page about [SGLD](/lapis/advanced/examples/sgld/#when-to-use-it) applies: NUTS is exact, and usually faster.
+For normal statistical models, everything from the page about [SGLD](/lapis/advanced/examples/sgld/#when-to-use-it) applies: an exact sampler that uses all the data is usually faster.
 
 ## A little history
 

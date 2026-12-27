@@ -152,9 +152,9 @@ Our test has 100 parameters. In 4 directions, the posterior is very narrow (more
 
 `mala` cannot do anything with this model. With the few directions, it works. And it is much cheaper than with the whole Hessian: 16 products for each step, instead of a matrix that needs 200 gradients.
 
-But compare the total cost. A product costs about 2 gradients, so `few_directions` used about as much as 2.6 million gradients, and NUTS 2 million. For this, NUTS has 5 times as many effective draws. So for this model, NUTS is still the better choice.
+But compare the total cost. A product costs about 2 gradients, so `few_directions` used about as much as 2.6 million gradients, and NUTS 2 million. For this, NUTS has 5 times as many effective draws. This posterior has the same shape everywhere, which suits NUTS.
 
-On the [funnel](/lapis/advanced/curvature/#why-this-can-help), it is different. There, 2.4% of the draws are in the narrow part, very close to the correct 2.28%. NUTS gets only 0.8%. The advantage comes from the fact that the shape is calculated **new at each place**.
+On the [funnel](/lapis/advanced/curvature/#why-this-can-help), it is the other way round. There, 2.4% of the draws are in the narrow part, very close to the correct 2.28%. NUTS gets only 0.8%. The advantage comes from the fact that the shape is calculated **new at each place**.
 
 ## When to use it
 

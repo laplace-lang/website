@@ -336,12 +336,12 @@ On the model with peaks at ±50, this reaches 68% above 0 with only 6 members in
 
 ## When is it worth it?
 
-Populations are a special tool. NUTS is the better choice for most models.
+A population does what a single chain cannot: it learns the shape of the posterior from its members, and jumps between peaks, without a gradient.
 
 | Good for | Not good for |
 | --- | --- |
 | Several separate peaks | Many parameters in one block. Use at most about 10 or 20. |
-| Models whose gradient is expensive, inaccurate or not available, for example with differential equations | Models where NUTS already works |
+| Models whose gradient is expensive, inaccurate or not available, for example with differential equations | Smooth posteriors with one peak, where following the gradient is cheaper |
 | Narrow, stretched posteriors with few parameters | Curved, banana-like shapes, where a straight step does not fit |
 
 Also think about the cost. 8 populations with 20 members are 160 chains, and each of them needs its own warmup.

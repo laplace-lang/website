@@ -213,9 +213,11 @@ Put parameters that depend on each other in the **same** block. Only separate th
 
 To find out, run the model with NUTS once, and look at the correlations between the draws. In R, `pairs()` or `bayesplot::mcmc_pairs()` shows them.
 
-## Do I need blocks at all?
+## When are blocks worth it?
 
-Often not. If NUTS works well for your model, then splitting the parameters usually makes it **slower**. For the bean model, we compared `split.lapsampler` from
+Blocks are the right tool when a part of your model needs **a different kind of move**, as in the example with the two peaks.
+
+Splitting alone brings no speed. If one sampler already moves all parameters well, then blocks usually make it **slower**. For the bean model, we compared `split.lapsampler` from
 above with plain NUTS, with 40,000 draws each:
 
 | | ESS of `sigma` | ESS of `height` | Evaluations of the model |
@@ -224,8 +226,6 @@ above with plain NUTS, with 40,000 draws each:
 | `split.lapsampler` | 2,816 | 14,389 | 272,703 |
 
 The split version costs more and gives less. Note that each line costs a full evaluation of the model, even if it moves only one parameter.
-
-Blocks are the right tool when a part of your model needs **a different kind of move**, as in the example with the two peaks.
 
 ## Next
 

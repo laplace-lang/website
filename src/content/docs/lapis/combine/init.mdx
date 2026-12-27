@@ -194,7 +194,7 @@ Here is the difference for 20 parameters where each one is strongly related to t
 
 | Your situation | Use |
 | --- | --- |
-| `nuts` works | Nothing. You do not need `init`. |
+| `nuts` finds its way during warmup | Nothing. `init` is not needed. |
 | A simple kernel takes forever to arrive | `optimize` |
 | You want to know if there are several peaks | `optimize`, with many `starts` |
 | The posterior is almost normal, and you have a kernel with a dense metric | `optimize` with `metric = hessian` |

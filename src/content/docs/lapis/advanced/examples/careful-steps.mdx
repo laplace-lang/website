@@ -155,10 +155,10 @@ The complete kernel is [`walnuts.lapis`](https://github.com/mlatinov/laplace-nex
 - **Hierarchical models with few data in each group**, where funnels are common.
 - **Models in which the scale itself changes**, such as volatility in finance.
 
-If NUTS works without warnings, it is faster.
+On a posterior with the same scale everywhere, one step size is enough, and NUTS is faster.
 
 <Aside type="tip">
-Try the non-centered form of your model first. It often removes the funnel completely, and then you do not need a special sampler.
+If your model has a non-centered form, try that too. It often removes the funnel completely. This kernel is for the models where it does not, or where you want to keep the model as it is.
 </Aside>
 
 ## A little history

@@ -24,7 +24,7 @@ repository. A separate environment keeps it apart from your other Python package
 ```sh
 python3 -m venv ~/.venvs/laplace-jax
 ~/.venvs/laplace-jax/bin/pip install \
-  "laplace-jax @ git+https://github.com/laplace-lang/laplace@v0.7.0#subdirectory=laplace-jax"
+  "laplace-jax @ git+https://github.com/laplace-lang/laplace@v0.7.2#subdirectory=laplace-jax"
 ```
 
 This also installs JAX for the processor. For an NVIDIA graphics card, add JAX's CUDA version:
@@ -177,24 +177,35 @@ from 0. Compare a short 32-bit run with a 64-bit one before you rely on it.
 
 ## Is it faster?
 
-Often not. We measured four models on a laptop, with an 8-core processor and a small
-NVIDIA graphics card (RTX 4050). The table shows effective draws per second, for the whole
-command: from start to the result files. Higher is better.
+For models with a lot of data or large matrices, **yes, by a lot**. For small models, no. We measured four models
+with Laplace 0.7.2 on a laptop, with an 8-core processor and a small NVIDIA graphics card (RTX 4050). The table shows
+effective draws per second, for the whole command: from start to the result files. Higher is better.
 
 | Model | NUTS on the processor | `mala` on JAX, 64-bit | `mala` on JAX, 32-bit |
 | --- | ---: | ---: | ---: |
-| Eight schools (10 parameters) | 80,813 | 2,824 | 3,068 |
-| Logistic regression, 5,000 observations | 1,538 | 502 | 1,443 |
-| Gaussian process, 100 points | 353 | 537 | 741 |
-| Logistic regression, 50,000 observations | 89 | 206 | 849 |
+| Eight schools (10 parameters) | **73,950** | 3,368 | 3,158 |
+| Logistic regression, 5,000 observations | 1,540 | 1,094 | **2,276** |
+| Gaussian process, 100 points | 351 | 687 | **2,427** |
+| Logistic regression, 50,000 observations | 93 | 242 | **2,576** |
 
-For each JAX column, the table shows the best number of chains that we tried (64 or 1,024).
+(NUTS with 4 chains, JAX with 64 chains on the graphics card. 1,000 warmup steps and 1,000 draws per chain. All R-hat
+values are below 1.02. The Stan models were already compiled, and so were the JAX programs.)
 
-- **Every JAX run first needs 3 to 14 seconds** to start Python and compile the program. A
-  small model like eight schools is finished on the processor before JAX has started.
+The first run of a new model also has to compile it. On JAX, this took 1 to 6 seconds more. These are the 32-bit numbers with it:
+
+| Model | First run | Every run after it |
+| --- | ---: | ---: |
+| Eight schools | 1,619 | 3,158 |
+| Logistic regression, 5,000 observations | 906 | 2,276 |
+| Gaussian process, 100 points | 775 | 2,427 |
+| Logistic regression, 50,000 observations | 1,162 | 2,576 |
+
+- **The compiled program is kept.** The next run of the same model starts in 1 to 2 seconds on the graphics card in 32-bit, also
+  with another number of draws or warmup steps. Another number of chains, or data of another size, is compiled again.
 - **The graphics card wins when one evaluation is expensive**: a lot of data, or a large
-  matrix. With 50,000 observations, it was almost 10 times faster.
-- **On normal graphics cards, it only wins in 32-bit.** Cards for data centres calculate
+  matrix. With 50,000 observations, it was 28 times faster than NUTS, and 12 times in the first run.
+- **A small model belongs on the processor.** NUTS has finished eight schools in 0.02 seconds, before JAX has started.
+- **On normal graphics cards, use 32-bit if your kernel allows it.** Cards for data centres calculate
   64-bit numbers much faster. We have not measured one.
 
 Compare effective draws per second, never draws per second. On a graphics card, draws are
@@ -207,7 +218,7 @@ They are the same as on the processor, with the same columns, so everything on
 the chains ran:
 
 ```
-# laplace_backend = jax (jax 0.12.0.1, laplace-jax 0.7.0, cpu (cpu), float64)
+# laplace_backend = jax (jax 0.12.0.1, laplace-jax 0.7.2, cpu (cpu), float64)
 ```
 
 The same seed gives the same draws again, on the same kind of device with the same version

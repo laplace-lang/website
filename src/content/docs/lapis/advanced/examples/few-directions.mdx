@@ -161,7 +161,7 @@ On the [funnel](/lapis/advanced/curvature/#why-this-can-help), it is the other w
 - **The curvature changes from place to place**, so that NUTS has difficulties, **and** there are too many parameters for the whole Hessian. So roughly between 20 and a few hundred.
 - **The data determines only a few combinations of the parameters**, as in many problems from geophysics and engineering.
 
-For larger models, this version is not ideal, because it builds the matrix $S$ with $d \times d$ numbers. The version in [laplace-nexus](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/lanczos_stochastic_newton_mala.lapkernel) avoids this, and only works with the `k` directions. It is longer, but the idea is the same.
+For larger models, this version is not ideal, because it builds the matrix $S$ with $d \times d$ numbers. The version in [laplace-nexus](https://github.com/mlatinov/laplace-nexus/blob/main/laplace/lanczos_stochastic_newton_mala.lapis) avoids this, and only works with the `k` directions. It is longer, but the idea is the same.
 
 ## A little history
 

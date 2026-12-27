@@ -43,3 +43,7 @@ gallery:
 Start the page with the credits: `<GalleryCredits {...frontmatter.gallery} />`.
 
 Maths: `$...$` and `$$...$$` render with KaTeX.
+
+## Publishing
+
+Every merge to `main` publishes the site to GitHub Pages (`.github/workflows/deploy.yml`).

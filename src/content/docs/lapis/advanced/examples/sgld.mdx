@@ -158,22 +158,22 @@ This network is small enough for NUTS with all the data, so we can check. The ta
 
 | $x$ | What is there? | NUTS | SGLD |
 | --- | --- | --- | --- |
-| −1 | Data | 0.026 | 0.031 |
-| 0 | The gap | 0.438 | 0.445 |
+| −1 | Data | 0.026 | 0.030 |
+| 0 | The gap | 0.442 | 0.445 |
 | 1 | Data | 0.027 | 0.031 |
-| 3 | Outside | 0.318 | 0.313 |
+| 3 | Outside | 0.336 | 0.313 |
 
-In the gap, where the uncertainty matters most, the difference is only 2%. Where there is data, SGLD is about 20% too unsure, because of the noise of the batches.
+In the gap, where the uncertainty matters most, the difference is only 1%. Where there is data, SGLD is about 15% too unsure, because of the noise of the batches.
 
-Now the other side. SGLD was finished after 38 seconds, and NUTS after 6 minutes. But the chains of SGLD move slowly:
+Now the other side. SGLD was finished after 38 seconds, and NUTS after 9 minutes. But the chains of SGLD move slowly:
 
 | In the gap, at $x = 0$ | NUTS | SGLD |
 | --- | --- | --- |
-| Time | 370 s | 38 s |
-| Effective sample size | 3,219 | 40 |
+| Time | 554 s | 38 s |
+| Effective sample size | 6,521 | 43 |
 | R-hat | 1.00 | 1.16 |
 
-So for each second, NUTS gives about 8 times as many effective draws, and its R-hat is good. The one of SGLD is too high: these chains should run much longer. **For a network as small as this one, NUTS is the better choice.** We use it here only because we can check the result.
+So for each second, NUTS gives about 10 times as many effective draws, and its R-hat is good. The one of SGLD is too high: these chains should run much longer. A network this small is still NUTS territory. We use it here because it lets us check SGLD against the right answer.
 
 This changes when the data grows. A step of SGLD always looks at 100 observations. A step of NUTS looks at all of them, so with 1,000 times as much data, it takes about 1,000 times as long.
 
@@ -222,7 +222,7 @@ In our example, 0.00001 worked well. With 0.0001, the run stopped with an error,
 - **Bayesian neural networks**, and other models with very many parameters *and* observations.
 - If an **approximate** uncertainty is better than none.
 
-For a regression or a hierarchical model with a few thousand observations, use NUTS. It is exact, and usually faster.
+For a regression or a hierarchical model with a few thousand observations, all the data fits into every step. An exact sampler, such as NUTS or `mala`, is then usually faster too.
 
 In practice, people often add two improvements:
 

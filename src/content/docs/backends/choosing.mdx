@@ -3,17 +3,17 @@ title: "Choosing a backend"
 description: "Which backend fits which model."
 ---
 
-There are three ways to run a model. Start with the first, and move on only when you have a
-reason.
+There are three ways to run a model, and you can move between them at any time. The first is the
+easiest start. The others give you more control: over the sampler, and over the hardware.
 
 ## The short answer
 
 1. **Stan with NUTS** ([Stan / NUTS](/backends/stan/)). Write a `.laplace` file, run
-   `laplace build`, and sample with CmdStan, `cmdstanr` or CmdStanPy. This fits almost every
-   model.
+   `laplace build`, and sample with CmdStan, `cmdstanr` or CmdStanPy. It needs no
+   choices from you, and fits almost every model.
 2. **Another sampler, on the processor** ([Running a sampler](/lapis/use/run/)). Same model,
    same `.stan` file, but `laplace sample --sampler ...`. For posteriors where NUTS struggles,
-   for example with several peaks.
+   for example with several peaks, for combinations, and for kernels that you write yourself.
 3. **JAX** ([The JAX backend](/backends/jax/)). The model written a second time as a
    [target](/backends/target/), and `laplace sample --backend jax`. For models where a single
    evaluation is expensive, and you have a graphics card.
@@ -31,22 +31,26 @@ reason.
 | `population { }`, `init { optimize }` | — | yes | no |
 | Graphics card | no | no | yes |
 | Data in batches (`sgld`, `sghmc`) | no | no | yes, experimental |
-| Time before the first draw | compiling C++, once | compiling C++, once | 3 to 14 seconds, every run |
+| Time before the first draw | compiling C++, once | compiling C++, once | 1 to 6 seconds for a new model, and 1 to 2 seconds to start each run |
 
 ## Questions to ask
 
-**Is my model already in Stan, and does NUTS work?** Then stay with Stan. Nothing on this site
-is meant to replace it.
+**Is my model already in Stan, and does NUTS work?** Then you have what you need. Laplace works
+next to Stan and does not replace it.
 
-**Does NUTS report divergences, or do chains disagree?** First try to reparameterise the
-model: this is usually the real fix. If the shape of the posterior is the problem, try another
-sampler on the processor. [Why other samplers](/lapis/why/) explains which one fits which
-shape. The model stays as it is.
+**Do I want to choose or write the sampler myself?** Then use `laplace sample`. It runs your Stan
+model unchanged with any kernel, also with [your own](/lapis/write/first/), and the results come in
+the same format, so you can compare them directly.
+
+**Does NUTS report divergences, or do chains disagree?** For divergences, writing
+the model with other parameters is often the shortest way. If the shape of the posterior itself is
+the problem, for example several peaks, use another sampler on the processor. [Why other samplers](/lapis/why/) explains
+which one fits which shape. The model stays as it is.
 
 **Does one evaluation of the log density take long?** That means a lot of data, or large
-matrices. Then JAX on a graphics card can be faster. In our measurements, a logistic regression
-with 50,000 observations ran almost 10 times faster, in 32-bit. A small model, like eight
-schools, was much slower: JAX needs several seconds just to start. The numbers are on
+matrices. Then use JAX on a graphics card. In our measurements, a logistic regression
+with 50,000 observations ran 28 times faster than NUTS, in 32-bit, and 12 times faster in the first run, which
+also compiles. A small model, like eight schools, is much faster on the processor. The numbers are on
 [the JAX page](/backends/jax/#is-it-faster).
 
 **Is the data so large that even one evaluation is too slow?** Batches can give a first

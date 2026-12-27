@@ -36,6 +36,6 @@ These kernels use what you have learned in this group: a memory, curvature, and 
 | Several separate peaks with complicated shapes | Diffusion |
 | A Bayesian neural network | SGLD, then SGHMC |
 
-As with the [simpler examples](/lapis/write/examples/), NUTS is the better choice for most models.
+Each kernel is made for one kind of problem, and its page shows with numbers where it wins and where it does not.
 
 SGLD and SGHMC are simple forms of two kernels that come with Laplace. The others are simplified versions of kernels in [laplace-nexus](https://github.com/mlatinov/laplace-nexus). We tested them on models with known answers, or compared them with NUTS. Three are **approximate** by design: Constant speed, SGLD and SGHMC.

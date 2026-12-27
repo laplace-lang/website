@@ -149,7 +149,7 @@ Stan's calculations are C++ code for the processor, and cannot move to a graphic
 | Summary after the run | a separate program | [printed at the end](/lapis/use/run/#the-summary) |
 | NUTS gives the same draws for the same seed | — | No: the random numbers are different. The results agree within their random error. |
 
-**For NUTS alone, CmdStan is the better tested choice.** Use `laplace sample` when you want a different sampler, or a mixture.
+**Use `laplace sample` when you want to choose the sampler:** another one, a mixture, or your own. For NUTS alone, CmdStan has been tested for longer.
 
 ## When something goes wrong
 

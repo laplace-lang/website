@@ -6,11 +6,11 @@ description: "What a sampler has to do, where NUTS struggles, and why you can sa
 import { Aside } from '@astrojs/starlight/components';
 import TwoPeaks from '../../../components/TwoPeaks.astro';
 
-Stan uses one sampler for almost everything: NUTS, the No-U-Turn sampler. It is an excellent
-default, and for most models you should stay with it.
+The sampler is part of your analysis, and in Laplace it is yours to choose. Stan uses one sampler for
+almost everything: NUTS, the No-U-Turn sampler. It is an excellent default, but no sampler is good at everything.
 
-But no sampler is good at everything. With Laplace you can use other samplers, combine several of
-them in one run, or write your own in **Lapis**, its small language for kernels. This page explains when that helps, and why it is
+With Laplace you can use other samplers, combine several of them in one run, or write your own in **Lapis**, its
+small language for kernels. Your model stays as it is. This page shows what that makes possible, and why it is
 mathematically safe.
 
 <Aside type="note">
@@ -244,12 +244,13 @@ Two conditions are behind this proof:
   step, and the proof no longer holds. Laplace therefore only adapts samplers during warmup. Before the first
   draw is saved, everything is fixed.
 
-## Correct does not mean fast
+## Correct, and also fast?
 
-The proof says that a combination gives the right answer *in the end*. It does not say that it gets there
-sooner. Often, it does not.
+The proof says that a combination gives the right answer *in the end*. How soon it gets there depends on how well
+the kernels fit the posterior.
 
-We compared some combinations with plain NUTS on ordinary models. The numbers show how many effective draws you
+On the two peaks above, the combination made the difference between a wrong answer and a right one. On ordinary models
+with a single, smooth peak, there is little to gain. The numbers show how many effective draws you
 get per second, compared with NUTS. (MALA and Barker are two other samplers that use the gradient.)
 
 | Model | Sampler | Compared with NUTS |
@@ -259,20 +260,23 @@ get per second, compared with NUTS. (MALA and Barker are two other samplers that
 | A model with a simplex | MALA + NUTS | 0.14 |
 | A survival model | MALA + Barker | 0.22 |
 
-All of them are below 1, so **NUTS was better every time**. For the split normal, the reason is easy to see. If two
-parameters are strongly related, moving one while the other stands still only allows small steps.
+All of them are below 1: NUTS was faster on these four models. For the split normal, the reason is easy to see. If two
+parameters are strongly related, moving one while the other stands still only allows small steps. So choose a kernel for
+what it **does** that NUTS cannot do, and not only for a change.
 
-## When should you use a custom sampler?
+## Which way fits you?
 
 | Your situation | What to do |
 | --- | --- |
-| NUTS works without warnings | Keep it. |
-| You see divergences | First write the model differently, for example with a non-centred parameterization. |
+| NUTS runs without warnings, and you want results | You are done. Everything here is there when you need it. |
+| You see divergences | Write the model differently, for example with a non-centred parameterization. If you cannot, use a kernel that [adapts its steps](/lapis/advanced/examples/careful-steps/). |
 | The posterior has several separate peaks | Try a combination with jumps, or a population. |
 | A few parameters behave very differently from the rest | Give them their own block. |
-| You do research on samplers | Write your own kernel. |
+| You have an idea for a sampler, or want to understand how they work | [Write your own kernel](/lapis/write/first/). A first one takes a few lines. |
 
-Whatever you choose, compare it with NUTS on your own model before you rely on it.
+Whatever you choose, Laplace helps you to check it: every run ends with [a summary](/lapis/use/run/#the-summary) of R-hat
+and the effective sample size, and `laplace sampler test` runs a kernel on
+[models with known answers](/lapis/share/testing/).
 
 ## Three ways to use custom samplers
 

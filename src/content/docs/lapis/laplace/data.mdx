@@ -39,7 +39,7 @@ There is no `row_vector`, and no `transformed data`. Prepare the data in R or Py
 
 <Aside type="caution" title="Always give the limits of an index">
 If a whole number is used to look something up, as `group` above, write its limits. Laplace then checks every value before the run starts.
-Inside a target, an index that does not fit is not reported, and the result is wrong without a warning.
+Laplace also checks the function while it runs, at the start of each chain and then every 100 iterations: a wrong index stops the run and names the line. Between two checks, an index that depends on a parameter can still go wrong unnoticed.
 </Aside>
 
 ### The data file

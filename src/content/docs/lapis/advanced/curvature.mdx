@@ -149,7 +149,7 @@ A Hessian is expensive:
 - By default, Laplace calculates it from differences of the gradient. This needs about **2 gradients for each parameter**. For 10 parameters, these are 20, and for 1,000 they are 2,000.
 - To split a matrix into its directions takes about $d^3$ operations for $d$ parameters.
 
-So use it for **small models with a difficult shape**, up to about 20 parameters. It does not make a well-behaved model faster.
+So it is made for **small models with a difficult shape**, up to about 20 parameters. There, it reaches places that `mala` and NUTS miss. On a well-behaved model, the extra work brings nothing.
 
 Laplace remembers the last two Hessians. So a step like the one above needs only one new Hessian, because the one at `q` is known from the step before. The column `n_hess__` in the result files shows how many were calculated.
 

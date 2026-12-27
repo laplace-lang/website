@@ -20,7 +20,7 @@ likelihoods and priors. You combine them in a [target](/backends/target/), and g
 | **Author** | Metodi Latinov |
 | **Code** | [github.com/mlatinov/lapis-argus](https://github.com/mlatinov/lapis-argus) |
 | **Tests** | 25, covering every function |
-| **Runs on** | The [JAX backend](/backends/jax/), on a processor or a graphics card. Needs Laplace 0.7. |
+| **Runs on** | The [JAX backend](/backends/jax/), on a processor or a graphics card. Needs Laplace 0.7 or newer. |
 
 `argus` is a [model package](/lapis/laplace/packages/): its functions are written in Lapis, not in Stan. You cannot import it in
 a Stan or `.laplace` model. For a network inside such a model, use [`axon`](/libraries/official/axon/).

@@ -121,28 +121,18 @@ Here `plant` is the list from [Your first model](/start/first-model/#6-run-it). 
 </TabItem>
 <TabItem label="Python">
 
-CmdStanPy cannot read these files yet. But Laplace can write the results [as a NumPy file](/lapis/use/output/#one-numpy-file) instead, which is
-easier in Python anyway. Add `--output-format npz`:
+With [cmdlaplacepy](/tooling/python/#other-samplers), build, sample and read in one step:
 
-```sh
-laplace sample beans.laplace --data plant.json --seed 1 --output-format npz
+```python
+from cmdlaplacepy import laplace_sample
+
+fit = laplace_sample("beans.laplace", "plant.json", sampler="nuts", seed=1)
+print(fit.summary())
 ```
 
-You get one file, `beans.npz`, for all chains. Pass its arrays to [ArviZ](https://www.arviz.org):
-
-```python title="beans/read.py"
-import arviz as az
-import numpy as np
-
-file = np.load("beans.npz")
-draws = {name: file[name] for name in file.files
-         if not name.endswith("__") and name != "_provenance.json"}
-
-print(az.summary(az.from_dict({"posterior": draws})))
-```
-
-Names that end in `__`, such as `lp__`, describe the sampler and not the model, so we leave them out here.
-(`az.from_dict` is written for ArviZ 1.0 or newer.)
+`fit["height"]` is a NumPy array with one row for each chain, and `fit.to_arviz()` gives everything to
+[ArviZ](https://www.arviz.org). Without the package, add `--output-format npz` in the terminal: you get
+[one NumPy file](/lapis/use/output/#one-numpy-file) for all chains.
 
 </TabItem>
 </Tabs>

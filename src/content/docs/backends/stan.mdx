@@ -65,7 +65,16 @@ model <- cmdstanr::cmdstan_model("build/beans.stan")
 
 ## From Python
 
-There is no extra package. Build, then open the `.stan` file with CmdStanPy:
+The package [cmdlaplacepy](/tooling/python/) builds the model and passes it to CmdStanPy:
+
+```python
+from cmdlaplacepy import laplace_model
+
+model = laplace_model("beans.laplace")
+fit = model.sample(data="plant.json", seed=1)
+```
+
+Without it, build first and use CmdStanPy as usual:
 
 ```python
 from cmdstanpy import CmdStanModel

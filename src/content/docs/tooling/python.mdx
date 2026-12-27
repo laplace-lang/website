@@ -1,89 +1,237 @@
 ---
-title: "Laplace from Python"
-description: "How to build and run Laplace models from Python today, and what is planned."
+title: "cmdlaplacepy: Laplace from Python"
+description: "Build, run and analyse Laplace models from Python, with every function explained."
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-There is no Python package for Laplace yet. **One is planned**, with the same functions as [cmdlaplacer](/tooling/cmdlaplacer/) for R.
+`cmdlaplacepy` is a small Python package that connects Laplace to [CmdStanPy](https://mc-stan.org/cmdstanpy/) and [ArviZ](https://www.arviz.org). You give it a `.laplace` file, and you get back a model, arrays and summaries that you can use right away.
 
-Until then, you do not miss much: Python can call the compiler directly. This page shows the three things that you need most. The examples use the model from [Your first model](/start/first-model/), with its data in `plant.json`.
+| Function | What it does |
+| --- | --- |
+| [`laplace_model()`](#build-a-model) | Builds a `.laplace` file, and returns a CmdStanPy model |
+| [`laplace_sample()`](#other-samplers) | Runs a model with another sampler, also on JAX |
+| [`laplace_posterior()`](#posterior-quantities) | Runs the `posterior quantities` block for a fit |
 
-## Build and sample with Stan
+If you work in R, [cmdlaplacer](/tooling/cmdlaplacer/) does the same there.
 
-```python title="run.py"
-import subprocess
-from cmdstanpy import CmdStanModel
+## Installation
 
-subprocess.run(["laplace", "build", "beans.laplace"], check=True)
+```sh
+pip install git+https://github.com/laplace-lang/cmdlaplacepy
+```
 
-model = CmdStanModel(stan_file="build/beans.stan")
-fit = model.sample(data="plant.json", seed=1)
-print(fit.summary()[["Mean", "5%", "95%", "R_hat"]])
+This also installs CmdStanPy and ArviZ. You need Python 3.10 or newer, the [compiler](/start/installation/#install-laplace) and [CmdStan](/start/installation/#install-stan). `laplace_sample()` additionally needs the
+[sampler tool](/start/installation/#custom-samplers).
+
+The examples on this page use the model `beans.laplace` from [Your first model](/start/first-model/), and its data:
+
+```python
+from cmdlaplacepy import laplace_model, laplace_posterior, laplace_sample
+
+plant = {
+    "N": 13,
+    "day": [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39],
+    "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5],
+}
+```
+
+NumPy arrays work in the same places as lists.
+
+## Build a model
+
+```python
+model = laplace_model("beans.laplace")
+fit = model.sample(data=plant, seed=1)
+print(fit.summary()[["Mean", "StdDev", "R_hat"]])
 ```
 
 ```
-               Mean         5%        95%     R_hat
-lp__      -0.306211  -3.668680   1.730650  1.000160
-height    48.288700  47.277400  49.347000  1.002460
-midpoint  18.049700  17.664900  18.457600  1.001860
-speed      0.247001   0.227408   0.267473  1.003130
-sigma      0.996372   0.669361   1.472500  0.999911
+               Mean    StdDev     R_hat
+lp__      -0.306211  1.742800  1.000160
+height    48.288700  0.654982  1.002460
+midpoint  18.049700  0.245188  1.001860
+speed      0.247001  0.012405  1.003130
+sigma      0.996372  0.257162  0.999911
 ```
 
-The line with `subprocess.run` is the same as `laplace build beans.laplace` in the terminal. `check=True` stops the program if the model has a mistake, and the message of the compiler appears above the error.
+`laplace_model()` does two things: it runs `laplace build`, and passes the resulting `.stan` file to CmdStanPy. The result **is** a `CmdStanModel`. So everything from its documentation
+works: `.sample()`, `.optimize()`, `.pathfinder()`, and so on.
 
-Run the program in the folder of the model, because that is where Laplace looks for `laplace.lock`. If you start it somewhere else, add `cwd="path/to/beans"` to `subprocess.run`.
+**Where it looks for libraries.** The folder of the `.laplace` file is the project. Its `laplace.lock` is used, wherever you started Python.
 
-## Use another sampler
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `path` | The `.laplace` file | |
+| `stan_only` | `True`: only build, and return the path of the `.stan` file | `False` |
+| `out_dir` | The folder for the `.stan` file | `build/` next to the model |
+| `split_functions` | `True`: put each library [into a file of its own](/language/generated-stan/#keeping-the-libraries-in-separate-files) | `False` |
+| `**kwargs` | Passed on to `CmdStanModel`, for example `cpp_options` | |
 
-`laplace sample` can write its results [as a NumPy file](/lapis/use/output/#one-numpy-file), which [ArviZ](https://www.arviz.org) can use right away:
+### When the model has a mistake
 
-```python title="split.py"
-import subprocess
+You see the message of the compiler, as in the terminal:
 
-import arviz as az
-import numpy as np
+```
+cmdlaplacepy.LaplaceError: `laplace build` failed:
+error: `trees` is imported but not recorded in laplace.lock -- run `laplace add trees` first
+```
 
-subprocess.run(
-    ["laplace", "sample", "beans.laplace", "--data", "plant.json",
-     "--sampler", "split.lapsampler", "--draws", "20000", "--seed", "1",
-     "--output-format", "npz", "--output-dir", "results"],
-    check=True,
-)
+## Other samplers
 
-file = np.load("results/beans.npz")
-draws = {name: file[name] for name in file.files
-         if not name.endswith("__") and name != "_provenance.json"}
-print(draws["height"].shape)
-print(az.summary(az.from_dict({"posterior": draws})))
+`laplace_sample()` runs a model with a [sampler from Laplace](/lapis/use/run/): a built-in one, a combination, or a kernel that you wrote yourself. There is only **one** step: it builds, samples and reads the results.
+
+```python
+fit = laplace_sample("beans.laplace", plant, sampler="hmc", seed=1,
+                     sampler_args={"steps": 20, "target_accept": 0.9})
+print(fit.summary())
 ```
 
 ``` wrap=false
-(4, 20000)
             mean      sd eti89_lb eti89_ub ess_bulk ess_tail r_hat mcse_mean  mcse_sd
-height    48.276   0.634       47       49    28921    28741  1.00    0.0037   0.0041
-midpoint  18.048   0.243       18       18    32831    32291  1.00    0.0013   0.0016
-speed     0.2472  0.0125     0.23     0.27    34776    33255  1.00   6.7e-05  8.5e-05
-sigma      0.999    0.28     0.67      1.5     5682     6123  1.00    0.0038   0.0051
+height     48.27    0.64       47       49     3521     2694  1.00     0.011    0.012
+midpoint  18.043   0.245       18       18     3366     2757  1.00    0.0042   0.0048
+speed     0.2473  0.0122     0.23     0.27     3543     2910  1.00    0.0002  0.00023
+sigma          1    0.27     0.67      1.5     2433     1910  1.00     0.006   0.0071
 ```
 
-(`split.lapsampler` is the file from [Running a sampler](/lapis/use/run/#in-a-sampler-file). `az.from_dict` is written for ArviZ 1.0 or newer.)
+While it runs, you see the progress, the [summary](/lapis/use/run/#the-summary) and all warnings, also in a notebook.
 
-## Pass your data as arrays
+### What you get back
 
-If your data is already in NumPy, you do not need JSON. Save it, and give the file to `--data`:
+A `LaplaceFit`, with the draws as NumPy arrays:
 
 ```python
-np.savez("plant.npz", N=len(day), day=day, cm=cm)
+fit["height"].shape          # (4, 1000): chains, draws
+fit["height"].mean()         # 48.2694...
+fit["n_grad__"].sum()        # 80758: what the run cost
+fit.to_arviz()               # for the plots and diagnostics of ArviZ
 ```
 
-This works for `laplace sample` and `laplace posterior`. CmdStanPy does not read such files, but takes a dictionary. [Data and parameters](/lapis/laplace/data/#the-data-file) has the details.
+| | |
+| --- | --- |
+| `fit["height"]` | One parameter. A `vector[3]` has the shape `(chains, draws, 3)`. |
+| `fit["divergent__"]` | One of the [columns about the sampler](/lapis/use/output/#the-columns) |
+| `fit.draws`, `fit.sampler_stats` | All of them, as dictionaries |
+| `fit.summary()` | Mean, interval, effective sample size and R-hat, from ArviZ. `fit.summary(["height"])` shows only some parameters. |
+| `fit.to_arviz()` | Everything in ArviZ's own format |
+| `fit.posterior_quantities` | The results of the [`posterior quantities`](#posterior-quantities) block, if the model has one |
+| `fit.provenance` | How the draws were made: versions, seed and settings |
 
-## On a graphics card
+### Which sampler
 
-A [target](/lapis/laplace/target/) runs in the same way: use the arguments `--sampler`, `--backend jax` and `--data`, and leave out the model. If your model is already a JAX function, Laplace can [use it directly](/backends/jax/#three-ways-to-give-it-a-model).
+| You write | What runs |
+| --- | --- |
+| `"nuts"`, `"hmc"`, `"mala"`, `"rwm"` | A [built-in sampler](/lapis/use/built-in/) |
+| `"split.lapsampler"` | A [combination](/lapis/combine/first/) that you describe in a file |
+| `"walk.lapis"` | A [kernel](/lapis/write/first/) that you wrote |
 
-<Aside type="note">
-`laplace-jax` is a Python package, but it is not the library announced above. It is the part that `--backend jax` runs in the background, and you do not import it yourself.
+For a sampler file with several lines, write the name of the line in front of the setting, as [on the command line](/lapis/use/run/#in-a-sampler-file):
+
+```python
+fit = laplace_sample("beans.laplace", plant, sampler="split.lapsampler",
+                     iter_sampling=20000, seed=1,
+                     sampler_args={"curve.max_depth": 6})
+```
+
+### Options
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `model` | A `.laplace` file, a `.stan` file, or a `CmdStanModel` | |
+| `data` | A dictionary, or the path of a JSON or [NumPy file](/lapis/laplace/data/#the-data-file) | `None` |
+| `sampler` | The sampler | `"nuts"` |
+| `sampler_args` | Its settings, as a dictionary | none |
+| `chains`, `iter_warmup`, `iter_sampling`, `thin` | As in CmdStanPy | what the sampler file says, otherwise 4, 1000, 1000 and 1 |
+| `seed` | A number, to get the same result again | random |
+| `backend` | `"cpu"` or `"jax"` | `"cpu"` |
+| `precision` | `"float32"` or `"float64"`, only on JAX | `"float64"` |
+| `output_dir` | Keep the result files in this folder | nothing is kept |
+| `extra_args` | Any other option of [`laplace sample`](/reference/cli/), for example `["--init", "0.5"]` | none |
+| `show_console` | Show the progress and the messages. Warnings are part of them. | `True` |
+
+With `output_dir="results"`, the draws are saved in `results/beans.npz`. You can open them again later:
+
+```python
+from cmdlaplacepy import LaplaceFit
+
+fit = LaplaceFit.load("results/beans.npz")
+```
+
+## On JAX
+
+A [target](/lapis/laplace/target/) contains the model, so you leave out the first argument. Here is [the bean model as a target](/backends/target/):
+
+```python
+fit = laplace_sample(data=plant, sampler="beans.lapsampler", backend="jax",
+                     chains=8, iter_warmup=2000, iter_sampling=10000, seed=1)
+print(fit)
+```
+
+```
+LaplaceFit(8 chains of 10000 draws, parameters: height, midpoint, speed, sigma)
+```
+
+This needs [`laplace-jax`](/backends/jax/#setup). If it is installed in the same environment as `cmdlaplacepy`, it is found by itself. Otherwise, set `LAPLACE_PYTHON` as on that page.
+
+## Posterior quantities
+
+A model can end with a [`posterior quantities`](/language/posterior-quantities/) block, which calculates results from all the draws at once. We save the bean model with such a block as `tall.laplace`:
+
+```laplace
+posterior quantities {
+  int S = size(height);
+
+  // How likely is it that the plant ends up taller than 49 cm?
+  int tall = 0;
+  for (s in 1:S) {
+    tall += height[s] > 49;
+  }
+  real p_tall = tall * 1.0 / S;
+
+  // A 90% interval for the final height.
+  array[2] real interval = quantile(to_vector(height), {0.05, 0.95});
+}
+```
+
+`laplace_sample()` runs the block by itself, and the results are in `fit.posterior_quantities`. For a fit from CmdStanPy, run it afterwards:
+
+```python
+model = laplace_model("tall.laplace")
+fit = model.sample(data=plant, seed=1)
+
+result = laplace_posterior(fit, model, plant)
+result["p_tall"]       # 0.11825
+result["interval"]     # array([47.2773571 , 49.34696575])
+```
+
+You get a dictionary with one entry for each variable of the block: numbers or arrays. `result.provenance` says where they came from: the version of Laplace, the model, the files with the draws, and the seed.
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `fit` | The fit, or the paths of its CSV files | |
+| `model` | The model from `laplace_model()`, or the path of the `.laplace` file | |
+| `data` | The same data as for the sampling | `None` |
+| `thin` | Only use every n-th draw of each chain | 1 |
+| `seed` | For random numbers in the block | the seed of the fit |
+
+<Aside type="tip" title="If Python does not find laplace">
+Notebooks and editors do not always read the settings of your terminal. `cmdlaplacepy` therefore also looks in `~/.local/bin` and `~/.cargo/bin`. If your programs are somewhere else, add that folder to `os.environ["PATH"]` at the top of your notebook.
 </Aside>
+
+## What it cannot do yet
+
+- **Add libraries or install the compiler.** Use `laplace add` and the [installer](/start/installation/#install-laplace) in the terminal.
+- **Summarise a [population](/lapis/combine/population/) correctly.** Its chains are not independent, so the R-hat of `fit.summary()` is misleading. Use the summary that is printed after the run.
+
+## Without the package
+
+The compiler is an ordinary program, so Python can also call it directly:
+
+```python
+import subprocess
+
+subprocess.run(["laplace", "build", "beans.laplace"], check=True)
+```
+
+Then open `build/beans.stan` with CmdStanPy, as any Stan model.

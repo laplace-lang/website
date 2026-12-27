@@ -235,12 +235,10 @@ over the fit and returns the results as a list.
 </TabItem>
 <TabItem label="Python">
 
-Run `laplace posterior` on the CSV files CmdStanPy wrote:
+With [cmdlaplacepy](/tooling/python/#posterior-quantities):
 
 ```python title="beans/run.py"
-import json
-import subprocess
-from cmdstanpy import CmdStanModel
+from cmdlaplacepy import laplace_model, laplace_posterior
 
 plant = {
     "N": 13,
@@ -248,19 +246,10 @@ plant = {
     "cm": [1.4, 2.2, 4.1, 9.2, 15.9, 23.1, 33.8, 38.2, 44.0, 45.1, 48.2, 46.7, 48.5],
     "stake": [47, 48, 49, 50, 51],
 }
-with open("plant.json", "w") as f:
-    json.dump(plant, f)
 
-model = CmdStanModel(stan_file="build/beans.stan")
-fit = model.sample(data="plant.json", seed=1, output_dir="output")
-
-subprocess.run(
-    ["laplace", "posterior", "build/beans.posterior.json",
-     "--csv", *fit.csv_files, "--data", "plant.json"],
-    check=True,
-)
-with open("output/beans-posterior.json") as f:
-    pq = json.load(f)
+model = laplace_model("beans.laplace")
+fit = model.sample(data=plant, seed=1)
+pq = laplace_posterior(fit, model, plant)
 
 for name in ["p_tall", "interval", "cost", "best_stake", "height_at_best"]:
     print(name, pq[name])
@@ -268,14 +257,14 @@ for name in ["p_tall", "interval", "cost", "best_stake", "height_at_best"]:
 
 ```
 p_tall 0.11825
-interval [47.2773571, 49.34696575]
-cost [66.58500000000001, 61.57, 51.365, 50.22, 51.02]
+interval [47.2773571  49.34696575]
+cost [66.585 61.57  51.365 50.22  51.02 ]
 best_stake 50
 height_at_best 48.311869
 ```
 
-The data goes to stage 2 as well, so it has to be in a file: `laplace posterior` reads
-it from `plant.json`.
+`laplace_posterior()` runs stage 2 over the fit and returns the results as a dictionary.
+The data goes to stage 2 as well, so pass it again.
 
 </TabItem>
 <TabItem label="Command line">

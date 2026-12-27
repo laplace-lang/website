@@ -184,8 +184,19 @@ before. You still need Laplace and `cmdstanr` themselves, from the steps above.
 
 [cmdlaplacer](/tooling/cmdlaplacer/) describes everything that the package can do.
 
-In Python you do not need an extra package. Compile the model with `laplace build`, and
-open the resulting `.stan` file with CmdStanPy: see [Laplace from Python](/tooling/python/).
+In Python, the package is called `cmdlaplacepy`, and works in the same way:
+
+```sh
+pip install git+https://github.com/laplace-lang/cmdlaplacepy
+```
+
+```python
+from cmdlaplacepy import laplace_model
+
+model = laplace_model("beans/beans.laplace")
+```
+
+[cmdlaplacepy](/tooling/python/) describes all of it.
 
 ## Custom samplers
 
